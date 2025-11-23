@@ -1,0 +1,19 @@
+
+[Overlay]
+	#Position of the kill counter on the screen.
+	#TOP_RIGHT, TOP_LEFT, BOTTOM_LEFT, BOTTOM_RIGHT, ABOVE_MAIN_HUD
+	#Allowed Values: TOP_RIGHT, TOP_LEFT, BOTTOM_LEFT, BOTTOM_RIGHT, ABOVE_MAIN_HUD
+	clientCounterAlignment = "TOP_RIGHT"
+	#Whether to show the counter HUD on the client.
+	clientShowCounter = true
+	#Colors for [kill, assist, death] parts of the counter. Use #RRGGBB format.
+	clientCounterKDAColors = ["#00AA22", "#AABB00", "#990000"]
+	#Show each part [kill, assist, death]. Must be 3 booleans.
+	clientCounterKDAShow = [true, true, true]
+	#Kills HUD: [x, y, z, scale] - four numbers
+	killHUDPositionAndSize = [0.0, 0.0, 0.0, 0.5]
+	#Assists HUD: [x, y, z, scale] - four numbers
+	assistHUDPositionAndSize = [10.0, 0.0, 0.0, 0.5]
+	#Deaths HUD: [x, y, z, scale] - four numbers
+	deathHUDPositionAndSize = [20.0, 0.0, 0.0, 0.5]
+

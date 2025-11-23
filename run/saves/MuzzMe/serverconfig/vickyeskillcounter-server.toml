@@ -1,0 +1,22 @@
+
+[General]
+	#Enable the kill counter system on this server.
+	enableKillCounter = true
+	#Whether server should override the tab list rendering (sort by K/D/A, etc).
+	modifyTabList = true
+	#Whether a player's K/D/A resets when they die.
+	resetOnDeath = false
+	#Persist player counters across sessions (stores in world folder).
+	persistAcrossSessions = false
+	#Weather teams can harm each other.
+	allowFriendlyFire = false
+	#Ticks until an assist on the same target expires.
+	#Range: > 1
+	ticksForAssistExpire = 120
+	#How kills should be broadcast to players.
+	#NONE, SELF, INVOLVED, ALL
+	#Allowed Values: NONE, SELF, INVOLVED, ALL
+	broadcastKills = "ALL"
+	#What counts as a kill in the kill counter. Provide enum names, e.g. PLAYERS, MOBS
+	killCountTypes = ["PLAYERS"]
+
