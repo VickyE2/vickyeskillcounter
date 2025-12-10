@@ -1,0 +1,19 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "mixins.vickyeskillcounter.refmap.json",
+  "package": "io.github.vickye2.kcounter.mixins",
+  "mixins": [
+    "MobTargetHitboxMixin",
+    "PlayerDamageNullifierMixin",
+    "PlayerHitboxMixin"
+  ],
+  "client": [
+  ],
+  "server": [
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

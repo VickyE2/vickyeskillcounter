@@ -2,6 +2,7 @@ package io.github.vickye2.kcounter.network.packets;
 
 import io.github.vickye2.kcounter.client.ClientStatsCache;
 import io.github.vickye2.kcounter.teams.Team;
+import io.github.vickye2.kcounter.teams.TeamCommands;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraftforge.network.NetworkEvent;
 
@@ -15,7 +16,7 @@ public record SyncTeamPacket(List<Team> teams) {
             buf.writeUUID(t.getId());
             buf.writeUtf(t.getName());
             buf.writeInt(t.getColorARGB());
-            buf.writeResourceLocation(t.getIcon());
+            buf.writeEnum(t.getAvaIcon());
             buf.writeBoolean(t.isFriendlyFire());
             buf.writeInt(t.getMembers().size());
             t.getMembers().forEach(buf::writeUUID);
@@ -31,7 +32,7 @@ public record SyncTeamPacket(List<Team> teams) {
             var id = buf.readUUID();
             var name = buf.readUtf();
             var colorARGB = buf.readInt();
-            var icon = buf.readResourceLocation();
+            var icon = buf.readEnum(TeamCommands.AvaIco.class);
             var ff = buf.readBoolean();
 
             var team = new Team(id, name, colorARGB, icon, ff);

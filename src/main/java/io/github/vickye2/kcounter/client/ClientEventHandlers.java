@@ -1,7 +1,9 @@
 package io.github.vickye2.kcounter.client;
 
+import com.mojang.blaze3d.platform.Lighting;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.*;
+import com.mojang.logging.LogUtils;
 import io.github.vickye2.kcounter.KillCounter;
 import io.github.vickye2.kcounter.KillCounterConfig;
 import io.github.vickye2.kcounter.teams.Team;
@@ -10,13 +12,19 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.PlayerFaceRenderer;
 import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.entity.ItemRenderer;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.resources.DefaultPlayerSkin;
+import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.TextColor;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.player.PlayerModelPart;
+import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.level.GameType;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RenderGuiOverlayEvent;
@@ -25,13 +33,14 @@ import net.minecraftforge.client.gui.overlay.VanillaGuiOverlay;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 import org.jetbrains.annotations.NotNull;
+import org.joml.Matrix4f;
+import org.slf4j.Logger;
 
 import java.awt.*;
 import java.util.*;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
-
-import org.joml.Matrix4f;
 
 import static io.github.vickye2.kcounter.KillCounterConfig.*;
 import static io.github.vickye2.kcounter.teams.Team.getTeam;
@@ -47,6 +56,9 @@ public class ClientEventHandlers {
     public static final ResourceLocation A =
             ResourceLocation.fromNamespaceAndPath(KillCounter.MODID, "textures/icons/assists.png");
 
+    public static final List<ClientStatsCache.TimedBanner> currentBanners = new ArrayList<>();
+    private static final Logger LOGGER = LogUtils.getLogger();
+
 
     @SubscribeEvent
     public static void onHud(RenderGuiOverlayEvent.Post event) {
@@ -59,20 +71,299 @@ public class ClientEventHandlers {
 
         var stats = ClientStatsCache.get(player.getUUID());
         var gfx = event.getGuiGraphics();
+        var playerTeam = getTeam(player);
 
-        renderAligned(gfx, getTeam(player), stats.kills(), stats.assists(), stats.deaths(), clientCounterAlignment);
+        renderAligned(gfx, playerTeam, stats.kills(), stats.assists(), stats.deaths(), clientCounterAlignment);
+
+        List<String> colors = KillCounterConfig.clientKillBannerColors != null
+                ? KillCounterConfig.clientKillBannerColors
+                : Arrays.asList("#48ECEE", "#BB1111", "#AAAA44", "#CCCC00", "#FFFFFF");
+
+        var BANNER_WIDTH = 240;
+        var BANNER_HEIGHT = 25;
+        var PLAYER_HEAD_SIZE = BANNER_HEIGHT - 2;
+        var SPACING = 5;
+        List<Double> bannerCfg = clientKillBannerHUDPositionAndSize != null ?
+                clientKillBannerHUDPositionAndSize : Arrays.asList(0.0, 40.0, 1.0);
+        var pos = getAlignedPos(clientKillBannerAlignment,
+                (int) (BANNER_WIDTH * bannerCfg.get(2)), (int) (BANNER_HEIGHT * bannerCfg.get(2)));
+
+        Iterator<ClientStatsCache.TimedBanner> iter = currentBanners.iterator();
+        while (iter.hasNext()) {
+            ClientStatsCache.TimedBanner tb = iter.next();
+
+            if (!mc.isPaused()) {
+                tb.ticksLeft--;
+                if (tb.ticksLeft <= 0) {
+                    iter.remove();
+                }
+            }
+        }
+
+        if (ClientStatsCache.hasNextBanner()) {
+            if (!(currentBanners.size() >= clientMaxShownBannerCount)) {
+                var pkt = ClientStatsCache.getNextBanner();
+                currentBanners.add(pkt);
+            }
+        }
+
+        int index = 0;
+
+        // move origin to your HUD position, then scale all drawing
+        float SCALE = (float) bannerCfg.get(2).doubleValue();
+        gfx.pose().pushPose();
+        gfx.pose().translate(pos.x, pos.y, 0);
+        gfx.pose().scale(SCALE, SCALE, SCALE);
+
+        for (ClientStatsCache.TimedBanner pkt : currentBanners) {
+            var teamColor = parseHexColorOrDefault(colors.get(0), 0xFF48ECEE);
+            var enemyColor = parseHexColorOrDefault(colors.get(1), 0xFFBB1111);
+            var assistColor = parseHexColorOrDefault(colors.get(2), 0xFFAAAA44);
+            var enemyIsMobColor = parseHexColorOrDefault(colors.get(3), 0xFFCCCC00);
+            var weaponColor = parseHexColorOrDefault(colors.get(4), 0xFFFFFFFF);
+
+            var leftIsEnemy = true;
+            var rightIsEnemy = true;
+
+            var rightIsMe = false;
+            var leftIsMe = false;
+
+            var rightIsMob = true;
+            var leftIsMob = true;
+
+            final int fadeInStartTick = (int) (pkt.ticksStarted * clientBannerFadeStart);
+            final int fadeInEndTick = 0;
+            int ticksInFadeWindow = pkt.ticksLeft - fadeInEndTick;
+            int fadeDuration = fadeInStartTick - fadeInEndTick;
+            float rawAlpha = (float) ticksInFadeWindow / (float) fadeDuration;
+            float BANNER_ALPHA = Mth.clamp(rawAlpha, 0.0f, 1.0f);
+
+            int xPos = (int) bannerCfg.get(0).doubleValue();
+            int yPos = (int) (bannerCfg.get(1) + ((BANNER_HEIGHT + SPACING) * index));
+
+            if (playerTeam.isPresent()) {
+                rightIsEnemy = !playerTeam.get().hasMember(pkt.pkt.victimId());
+                leftIsEnemy = !playerTeam.get().hasMember(pkt.pkt.killerId());
+            }
+            rightIsMob = pkt.pkt.victimIsMob();
+            leftIsMob = pkt.pkt.killerIsMob();
+            rightIsMe = pkt.pkt.victimId() == mc.player.getUUID();
+            leftIsMe = pkt.pkt.killerId() == mc.player.getUUID();
+
+            RenderSystem.setShaderColor(1f, 1f, 1f, BANNER_ALPHA);
+
+            drawTriSplitRect(gfx, xPos, yPos,
+                    BANNER_WIDTH, BANNER_HEIGHT,
+                    leftIsMe ? teamColor : leftIsMob ? enemyIsMobColor : leftIsEnemy ? enemyColor : teamColor,
+                    rightIsMe ? teamColor : rightIsMob ? enemyIsMobColor : leftIsEnemy && rightIsEnemy ? enemyColor & 0xFF444444 : rightIsEnemy ? enemyColor : teamColor);
+
+            {
+                var killerP = mc.level.getPlayerByUUID(pkt.pkt.killerId());
+                if (killerP != null) {
+                    var killerProfile = killerP.getGameProfile();
+                    drawPlayerFace(gfx, mc.getSkinManager().getInsecureSkinLocation(killerProfile),
+                            true, false, xPos + 1, yPos + 1, PLAYER_HEAD_SIZE, BANNER_ALPHA
+                    );
+
+                    RenderSystem.setShaderColor(1f, 1f, 1f, BANNER_ALPHA);
+                    gfx.drawString(mc.font, killerP.getName(), xPos + 50,
+                            yPos + (BANNER_HEIGHT / 2) - 5, 0xFFFFFFFF);
+                    RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+                } else {
+                    if (!leftIsMob) {
+                        drawPlayerFace(gfx, DefaultPlayerSkin.getDefaultSkin(pkt.pkt.killerId()),
+                                true, false, xPos + 1, yPos + 1, PLAYER_HEAD_SIZE, BANNER_ALPHA
+                        );
+                    }
+                    RenderSystem.setShaderColor(1f, 1f, 1f, BANNER_ALPHA);
+                    gfx.drawString(mc.font, pkt.pkt.mobName(), xPos + 50,
+                            yPos + (BANNER_HEIGHT / 2) - 5, 0xFFFFFFFF);
+                    RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+                }
+            }
+            {
+                var victimP = mc.level.getPlayerByUUID(pkt.pkt.victimId());
+                if (victimP != null) {
+                    var victimProfile = victimP.getGameProfile();
+                    drawPlayerFace(gfx, mc.getSkinManager().getInsecureSkinLocation(victimProfile),
+                            true, false, xPos + BANNER_WIDTH - PLAYER_HEAD_SIZE - 1,
+                            yPos + 1, PLAYER_HEAD_SIZE, BANNER_ALPHA
+                    );
+                    RenderSystem.setShaderColor(1f, 1f, 1f, BANNER_ALPHA);
+                    gfx.drawString(mc.font, victimP.getName(), xPos + BANNER_WIDTH - 50,
+                            yPos + (BANNER_HEIGHT / 2) - 5, 0xFFFFFFFF);
+                    RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+                } else {
+                    if (!rightIsMob) {
+                        drawPlayerFace(gfx, DefaultPlayerSkin.getDefaultSkin(pkt.pkt.victimId()),
+                                true, false, xPos + BANNER_WIDTH - PLAYER_HEAD_SIZE - 1,
+                                yPos + 1, PLAYER_HEAD_SIZE, BANNER_ALPHA
+                        );
+                    }
+                    RenderSystem.setShaderColor(1f, 1f, 1f, BANNER_ALPHA);
+                    gfx.drawString(mc.font, pkt.pkt.mobName(), xPos + BANNER_WIDTH - 50,
+                            yPos + (BANNER_HEIGHT / 2) - 5, 0xFFFFFFFF);
+                    RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+                }
+            }
+
+            {
+                AtomicInteger indexP = new AtomicInteger(1);
+                AtomicInteger xPosYInc = new AtomicInteger(0);
+
+                pkt.pkt.assists().forEach(assister -> {
+                    var assisterP = mc.level.getPlayerByUUID(assister);
+
+                    var size = (BANNER_HEIGHT / 2) - 2;
+
+                    if (indexP.get() % 2 == 1 && indexP.get() != 1) {
+                        xPosYInc.addAndGet(size + 4);
+                    }
+
+                    var xPosP = xPos - ((size + 2) + (xPosYInc.get()));
+                    var yPosP = yPos + (indexP.get() % 2 == 0 ? 2 : 0);
+                    RenderSystem.setShaderColor(1f, 1f, 1f, BANNER_ALPHA);
+                    gfx.fill(xPosP - 1, yPosP, xPosP + size + 1, yPosP + size + 2,
+                            assistColor);
+                    RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+
+                    if (assisterP != null) {
+                        var assisterProfile = assisterP.getGameProfile();
+                        drawPlayerFace(gfx, mc.getSkinManager().getInsecureSkinLocation(assisterProfile),
+                                true, false,
+                                xPosP, yPosP + 1, size, BANNER_ALPHA
+                        );
+                    } else {
+                        drawPlayerFace(gfx, DefaultPlayerSkin.getDefaultSkin(assister),
+                                true, false,
+                                xPosP, yPosP + 1, size, BANNER_ALPHA
+                        );
+                    }
+                    indexP.getAndIncrement();
+                });
+            }
+
+            float itemScale = 1.4f;
+            gfx.pose().pushPose();
+
+
+            gfx.pose().translate(xPos + (BANNER_WIDTH / 2f), yPos + (BANNER_HEIGHT / 2f), 100f);
+            gfx.pose().scale(itemScale, itemScale, itemScale);
+
+            Lighting.setupForFlatItems();
+            RenderSystem.enableDepthTest();
+
+            int color = weaponColor;
+            float ignored = ((color >> 24) & 0xFF) / 255f;
+            float r = ((color >> 16) & 0xFF) / 255f;
+            float g = ((color >> 8) & 0xFF) / 255f;
+            float b = (color & 0xFF) / 255f;
+            if (((color >> 24) & 0xFF) == 0) ignored = 1.0f;
+
+            RenderSystem.setShaderColor(r, g, b, BANNER_ALPHA);
+
+            ItemRenderer itemRenderer = Minecraft.getInstance().getItemRenderer();
+            BakedModel model = itemRenderer.getModel(pkt.pkt.weaponUsed(), null, null, 0);
+
+            int packedLight = 15728880;
+            itemRenderer.render(pkt.pkt.weaponUsed(), ItemDisplayContext.GUI,
+                    false, gfx.pose(), gfx.bufferSource(), packedLight, OverlayTexture.NO_OVERLAY, model);
+
+            gfx.bufferSource().endBatch();
+            RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+            gfx.pose().popPose();
+
+
+            index++;
+        }
+        gfx.pose().popPose();
     }
+
+    private static void drawPlayerFace(
+            GuiGraphics gui,
+            ResourceLocation tex,
+            boolean hat,
+            boolean upsideDown,
+            int x, int y,
+            int size,
+            float alpha
+    ) {
+        // size is the desired on-screen pixel size (square). Skin face is 8x8 in texture.
+        float scale = size / 8f;
+
+        gui.pose().pushPose();
+
+        // scale first (so subsequent translate uses "unscaled" units)
+        gui.pose().scale(scale, scale, 1f);
+
+        // translate in unscaled space
+        gui.pose().translate(x / scale, y / scale, 0);
+
+        // optional debug: draw the destination rect in unscaled coords (uncomment to debug)
+        // gui.fill(0, 0, 8, 8, 0x44FF0000);
+
+        drawFaceAndHat(gui, tex, 0, 0, hat, upsideDown, alpha);
+
+        gui.pose().popPose();
+    }
+
+    private static void drawFaceAndHat(GuiGraphics gui,
+                                       ResourceLocation tex,
+                                       int destX, int destY,
+                                       boolean hat,
+                                       boolean upsideDown,
+                                       float alpha) {
+        RenderSystem.enableBlend();
+        RenderSystem.setShaderColor(1f, 1f, 1f, alpha);
+
+        int textureWidth = 64; // Standard Minecraft skin width
+        int textureHeight = 64; // Standard Minecraft skin height
+        int regionSize = 8; // The size of the face/hat region
+
+        // Face UV (u=8, v=8)
+        int faceU = 8, faceV = 8;
+        // Hat overlay UV (u=40, v=8)
+        int hatU = 40, hatV = 8;
+
+        if (!upsideDown) {
+            // Use the overload with explicit texture dimensions (srcX, srcY, srcWidth, srcHeight, destWidth, destHeight, textureWidth, textureHeight)
+            // Wait, no, GuiGraphics blit overloads are different. They assume 256x256 by default.
+            // You need to use gui.blit with 8 arguments:
+            // gui.blit(tex, destX, destY, u, v, width, height, textureWidth, textureHeight)
+
+            // Let's assume the simpler 8-argument overload is what you need:
+            gui.blit(tex, destX, destY, faceU, faceV, regionSize, regionSize, textureWidth, textureHeight);
+            if (hat) {
+                gui.blit(tex, destX, destY, hatU, hatV, regionSize, regionSize, textureWidth, textureHeight);
+            }
+
+        } else {
+            // The upside-down logic gets more complex with explicit texture dimensions using blit
+            // You might need to use the more flexible drawTexture method if the standard blit is limiting.
+
+            // If you want to keep the upside-down logic, you will likely need to manage the projection matrix yourself
+            // or use a different rendering utility that handles UV mapping better with scaling.
+
+            // For the non-upside down case:
+            // gui.blit(tex, destX, destY, u, v, width, height, textureWidth, textureHeight);
+        }
+
+        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+        RenderSystem.disableBlend();
+    }
+
+
 
     @SubscribeEvent
     public static void onRenderName(RenderNameTagEvent event) {
         if (!(event.getEntity() instanceof Player player)) return;
-        // if (player == Minecraft.getInstance().player) return;
+        if (player == Minecraft.getInstance().player) return;
 
         var teamOpt = getTeam(player);
         var stats = ClientStatsCache.get(player.getUUID());
         event.setContent(
                 Component.literal(event.getContent().getString())
-                        .append("\n")
+                        .append("   ")
                         .append(Component.literal("K: ")
                                 .setStyle(Style.EMPTY.withColor(TextColor.parseColor(clientCounterKDAColors.get(0))))
                                 .append("" + stats.kills()))
@@ -90,8 +381,76 @@ public class ClientEventHandlers {
 
         int size = 16; // icon size in pixels
         drawTextureCentered(poseStack, icon, size);
+    }
 
-        poseStack.popPose();
+    // Helper: convert ARGB int to normalized floats
+    private static float[] intToRGBA(int argb) {
+        float a = ((argb >> 24) & 0xFF) / 255f;
+        float r = ((argb >> 16) & 0xFF) / 255f;
+        float g = ((argb >> 8) & 0xFF) / 255f;
+        float b = (argb & 0xFF) / 255f;
+        return new float[]{r, g, b, a};
+    }
+
+    /**
+     * Draw a rectangle split into two colors with a triangular divider pointing right.
+     *
+     * @param gui        GuiGraphics from render()
+     * @param x          left
+     * @param y          top
+     * @param width      full width
+     * @param height     full height
+     * @param leftColor  ARGB int color for left side
+     * @param rightColor ARGB int color for right side
+     */
+    public static void drawTriSplitRect(GuiGraphics gui, int x, int y, int width,
+                                        int height, int leftColor, int rightColor) {
+        // sanity
+        if (width <= 0 || height <= 0) return;
+
+        // 1) Draw whole background as right color
+        gui.fill(x, y, x + width, y + height, rightColor);
+
+        // 2) Draw left rectangular half
+        int midX = x + width / 2;
+        gui.fill(x, y, midX, y + height, leftColor);
+
+        // 3) Draw the triangular "tongue" that points right
+        // triangle points: topMid, apex, bottomMid
+        float topMidX = midX;
+        float topMidY = y;
+        float bottomMidX = midX;
+        float bottomMidY = y + height;
+        float apexX = x + (int) (width * 0.75f);         // 3/4 of the width -> adjust shape
+        float apexY = y + (height / 2f);
+
+        // Get RGBA floats for left color (triangle will be same as left fill)
+        float[] rgba = intToRGBA(leftColor);
+
+        // Prepare renderer for POSITION_COLOR triangles
+        RenderSystem.setShader(GameRenderer::getPositionColorShader);
+        PoseStack pose = gui.pose();
+        Matrix4f mat = pose.last().pose(); // com.mojang.math.Matrix4f
+
+        BufferBuilder builder = Tesselator.getInstance().getBuilder();
+        builder.begin(VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.POSITION_COLOR);
+
+        // triangle vertex 1: topMid
+        builder.vertex(mat, topMidX, topMidY, 0)
+                .color(rgba[0], rgba[1], rgba[2], rgba[3]).endVertex();
+
+        // triangle vertex 2: apex
+        builder.vertex(mat, apexX, apexY, 0)
+                .color(rgba[0], rgba[1], rgba[2], rgba[3]).endVertex();
+
+        // triangle vertex 3: bottomMid
+        builder.vertex(mat, bottomMidX, bottomMidY, 0)
+                .color(rgba[0], rgba[1], rgba[2], rgba[3]).endVertex();
+
+        Tesselator.getInstance().end();
+
+        // restore default shader color (defensive)
+        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
     }
 
     /**
@@ -151,13 +510,13 @@ public class ClientEventHandlers {
     private static void drawCustomTab(@NotNull GuiGraphics gfx) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.getConnection() == null) return;
+        if (mc.level == null) return;
 
         List<PlayerInfo> playerInfos = mc.getConnection().getOnlinePlayers().stream().toList();
         int screenWidth = mc.getWindow().getGuiScaledWidth();
 
         // 1) Measure name widths and (optional) score widths like vanilla
         int nameMax = 0;
-        int scoreMax = 0;
         for (PlayerInfo info : playerInfos) {
             int nameW = mc.font.width(getNameForDisplay(info));
             nameMax = Math.max(nameMax, nameW);
@@ -197,7 +556,7 @@ public class ClientEventHandlers {
         int slotWidth = Math.min(cols * ((showAvatar ? 9 : 0) + nameMax + scoreWidth + 13), screenWidth - 50) / cols;
         int startX = screenWidth / 2 - (slotWidth * cols + (cols - 1) * 5) / 2;
         int startY = 10;
-        int rowHeight = 20;
+        int rowHeight = 25;
 
         // If you have header/footer strings, you should compute them and expand l1 like vanilla.
         // For simplicity we skip header/footer handling here — add if you need it.
@@ -208,17 +567,14 @@ public class ClientEventHandlers {
         int bgRight = startX + slotWidth * cols + (cols - 1) * 5 + 1;
         int bgBottom = startY + rows * rowHeight;
         gfx.fill(bgLeft, bgTop, bgRight, bgBottom, Integer.MIN_VALUE);
-        int shouldAdd = 0;
 
         // 5) Iterate and render each entry at computed grid positions
         for (int index = 0; index < total; ++index) {
             int colIndex = index / rows;
             int rowIndex = index % rows;
 
-            if (colIndex == 0) shouldAdd = 0;
-
             int x = startX + colIndex * slotWidth + colIndex * 5;
-            int y = startY + rowIndex * rowHeight + shouldAdd;
+            int y = startY + rowIndex * rowHeight;
 
             PlayerInfo info = sorted.get(index);
             UUID uuid = info.getProfile().getId();
@@ -226,9 +582,10 @@ public class ClientEventHandlers {
             // background for the slot
             int bg = getTeamColorForInfo(info, mc);
             gfx.fill(x, y, x + slotWidth, y + rowHeight - 1, bg);
+            y += 3;
             // avatar
             var team = getTeam(mc.level.getPlayerByUUID(info.getProfile().getId()));
-            int avatarX = x;
+            int avatarX = x + 3;
             if (team.isPresent()) {
                 gfx.blit(
                         team.get().getIcon(),
@@ -272,10 +629,9 @@ public class ClientEventHandlers {
             Layout kdaLayout = prepareLayout(Optional.empty(),
                     stats.kills(), stats.assists(), stats.deaths(), false, false);
 
-            shouldAdd = 10;
-            kdaLayout.renderAt(gfx, x + 5, y + shouldAdd);
+            kdaLayout.renderAt(gfx, x + 3, y + 10);
 
-            renderPingIcon(gfx, slotWidth, x, y, info, showAvatar);
+            renderPingIcon(gfx, slotWidth, x - 3, y, info, showAvatar);
         }
     }
 
@@ -294,7 +650,7 @@ public class ClientEventHandlers {
         gfx.pose().pushPose();
         gfx.pose().translate(0.0F, 0.0F, 100.0F);
         // draw the ping icon relative to the right edge of the slot minus the icon width
-        gfx.blit(new ResourceLocation("textures/gui/icons.png"), x + slotWidth - 10, y, 0, 176 + i * 8, 10, 8);
+        gfx.blit(ResourceLocation.parse("textures/gui/icons.png"), x + slotWidth - 10, y, 0, 176 + i * 8, 10, 8);
         gfx.pose().popPose();
     }
 
@@ -331,20 +687,55 @@ public class ClientEventHandlers {
         public final ResourceLocation icon;
         public final String text;
         public final int color;      // ARGB int
-        public final int iconSizePx; // how big icon should be in pixels
-        public final int textWidth;  // measured text width using Minecraft font
-        public final int width;      // iconSizePx + ICON_TEXT_GAP + textWidth
-        public final int height;     // max(iconSizePx, fontHeight)
+        public final List<Double> XYS;
 
-        private PartInfo(ResourceLocation icon, String text, int color, int iconSizePx, int textWidth, int height) {
+        private PartInfo(ResourceLocation icon, String text, int color, List<Double> XYS) {
             this.icon = icon;
             this.text = text;
             this.color = color;
-            this.iconSizePx = iconSizePx;
-            this.textWidth = textWidth;
-            this.width = iconSizePx + ICON_TEXT_GAP + textWidth;
-            this.height = height;
+            this.XYS = XYS;
         }
+
+        public int[] calculateWidthAndHeight() {
+            double scale = XYS.get(2); // your "S" (scale) index
+
+            int partWidth = (int) XYS.get(0).doubleValue();
+            int partHeight = 0;
+
+            // icon width/height (example: 16x16)
+            if (icon != null) {
+                int iconW = (int) (BASE_ICON_PX * scale);
+                int iconH = (int) (BASE_ICON_PX * scale);
+                partWidth += iconW + ICON_TEXT_GAP; // small padding
+                partHeight = Math.max(partHeight, iconH);
+            }
+
+            var mc = Minecraft.getInstance();
+            // text width/height
+            if (!text.isEmpty()) {
+                int tw = (int) (mc.font.width(text) * scale);
+                int th = (int) (mc.font.lineHeight * scale);
+                partWidth += tw;
+                partHeight = Math.max(partHeight, th);
+            }
+
+            return new int[]{partWidth, partHeight};
+        }
+
+        @Override
+        public String toString() {
+            int[] size = calculateWidthAndHeight();
+
+            return "PartInfo{" +
+                    "icon='" + (icon != null ? icon.toString() : "null") + '\'' +
+                    ", text='" + text + '\'' +
+                    ", color=#" + String.format("%08X", color) +
+                    ", XYS=" + XYS +
+                    ", width=" + size[0] +
+                    ", height=" + size[1] +
+                    '}';
+        }
+
     }
 
     /** Layout returned by prepareLayout(). Call renderAt(gfx, x, y) to draw it. */
@@ -362,35 +753,63 @@ public class ClientEventHandlers {
         /** Render this layout at absolute screen coords x,y (top-left). */
         public void renderAt(GuiGraphics gfx, int x, int y) {
             Minecraft mc = Minecraft.getInstance();
+
             int cursorX = x;
-            int baseY = y;
 
             for (int i = 0; i < parts.size(); i++) {
                 PartInfo p = parts.get(i);
 
-                int size = p.iconSizePx;      // onscreen size (scaled)
-                int tex = BASE_ICON_PX;       // original pixel size (likely 16)
+                double scale = p.XYS.get(2);
+                double offsetX = p.XYS.get(0);
+                double offsetY = p.XYS.get(1);
 
+                int[] size = p.calculateWidthAndHeight();
+                int partWidth = size[0];
+
+                // Position this part
+                int drawX = (int)(cursorX + offsetX);
+                int drawY = (int)(y + offsetY);
+
+                gfx.pose().pushPose();
+                gfx.pose().translate(drawX, drawY, 0);
+                gfx.pose().scale((float)scale, (float)scale, 1f);
+
+                // draw icon
                 gfx.blit(
                         p.icon,
-                        cursorX, baseY,
-                        size, size,        // <-- OUTPUT SIZE (scaled rectangle)
-                        0, 0,              // u, v
-                        tex, tex,          // region width/height = full texture
-                        tex, tex           // full texture size
+                        0, 0,
+                        BASE_ICON_PX, BASE_ICON_PX,
+                        0, 0,
+                        BASE_ICON_PX, BASE_ICON_PX,
+                        BASE_ICON_PX, BASE_ICON_PX
                 );
 
-                // Draw text vertically centered relative to icon
-                int textX = cursorX + p.iconSizePx + ICON_TEXT_GAP;
-                int textY = baseY + Math.max(0, (p.iconSizePx - mc.font.lineHeight) / 2);
+                // draw text
+                int textX = BASE_ICON_PX + ICON_TEXT_GAP;
+                int textY = Math.max(0, (BASE_ICON_PX - mc.font.lineHeight) / 2);
 
                 gfx.drawString(mc.font, p.text, textX, textY, p.color);
 
-                cursorX += p.width;
+                gfx.pose().popPose();
 
-                // add gap between parts except after the last one
-                if (i < parts.size() - 1) cursorX += PART_GAP;
+                // Move cursor for next part
+                cursorX += partWidth + PART_GAP;
             }
+        }
+
+        @Override
+        public String toString() {
+            StringBuilder sb = new StringBuilder("Layout{");
+            sb.append("width=").append(width)
+                    .append(", height=").append(height)
+                    .append(", parts=").append(parts.size())
+                    .append(" [\n");
+
+            for (PartInfo p : parts) {
+                sb.append("  ").append(p).append("\n");
+            }
+            sb.append("]}");
+            return sb.toString();
         }
     }
 
@@ -441,15 +860,15 @@ public class ClientEventHandlers {
                 : Arrays.asList(true, true, true);
 
         // Per-part position/scale lists; we'll only read scale (index 3).
-        List<Double> killCfg = !usePositions ? Arrays.asList(0.0, 0.0, 0.0, 0.5) :
+        List<Double> killCfg = !usePositions ? Arrays.asList(0.0, 0.0, 0.5) :
                 KillCounterConfig.clientKillHUDPositionAndSize != null ?
-                        KillCounterConfig.clientKillHUDPositionAndSize : Arrays.asList(0.0, 0.0, 0.0, 0.5);
-        List<Double> assistCfg = !usePositions ? Arrays.asList(0.0, 0.0, 0.0, 0.5) :
+                        KillCounterConfig.clientKillHUDPositionAndSize : Arrays.asList(0.0, 0.0, 0.5);
+        List<Double> assistCfg = !usePositions ? Arrays.asList(0.0, 0.0, 0.5) :
                 KillCounterConfig.clientAssistHUDPositionAndSize != null ?
-                        KillCounterConfig.clientAssistHUDPositionAndSize : Arrays.asList(10.0, 0.0, 0.0, 0.5);
-        List<Double> deathCfg = !usePositions ? Arrays.asList(0.0, 0.0, 0.0, 0.5) :
+                        KillCounterConfig.clientAssistHUDPositionAndSize : Arrays.asList(10.0, 0.0, 0.5);
+        List<Double> deathCfg = !usePositions ? Arrays.asList(0.0, 0.0, 0.5) :
                 KillCounterConfig.clientDeathHUDPositionAndSize != null ?
-                        KillCounterConfig.clientDeathHUDPositionAndSize : Arrays.asList(20.0, 0.0, 0.0, 0.5);
+                        KillCounterConfig.clientDeathHUDPositionAndSize : Arrays.asList(20.0, 0.0, 0.5);
 
         // Build parts list in order K, A, D but skip parts disabled by config
         List<PartInfo> parts = new ArrayList<>();
@@ -457,7 +876,7 @@ public class ClientEventHandlers {
         List<TripleInput> raw;
 
         raw = team.map(value -> Arrays.asList(
-                new TripleInput(value.getIcon(), "", toHex(value.getColorARGB()), Arrays.asList(-10.0, 0.0, 0.0, 1.0), true),
+                new TripleInput(value.getIcon(), "", toHex(value.getColorARGB()), Arrays.asList(0.0, 0.0, 1.0), true),
                 new TripleInput(K, (headers ? "Kills: " : "") + kills, !colors.isEmpty() ? colors.get(0) : "#00AA22", killCfg, !showFlags.isEmpty() ? showFlags.get(0) : true),
                 new TripleInput(A, (headers ? "Assists: " : "") + assists, colors.size() > 1 ? colors.get(1) : "#AABB00", assistCfg, showFlags.size() > 1 ? showFlags.get(1) : true),
                 new TripleInput(D, (headers ? "Deaths: " : "") + deaths, colors.size() > 2 ? colors.get(2) : "#990000", deathCfg, showFlags.size() > 2 ? showFlags.get(2) : true)
@@ -472,18 +891,21 @@ public class ClientEventHandlers {
             parts.add(makePart.apply(t));
         }
 
-        // compute totals
+        if (parts.isEmpty()) {
+            return new Layout(parts, 0, 0);
+        }
+
         int totalWidth = 0;
         int maxHeight = 0;
-        for (int i = 0; i < parts.size(); i++) {
-            PartInfo p = parts.get(i);
-            totalWidth += p.width;
-            if (i < parts.size() - 1) totalWidth += PART_GAP;
-            maxHeight = Math.max(maxHeight, p.height);
-        }
-        if (parts.isEmpty()) {
-            // nothing to show -> empty layout
-            return new Layout(parts, 0, 0);
+        var iterator = parts.iterator();
+        while (iterator.hasNext()) {
+            var p = iterator.next();
+
+            var size = p.calculateWidthAndHeight();
+            totalWidth += size[0];
+            maxHeight += size[1];
+
+            if (iterator.hasNext()) totalWidth += PART_GAP;
         }
 
         return new Layout(parts, totalWidth, maxHeight);
@@ -498,15 +920,13 @@ public class ClientEventHandlers {
 
         // helper to create part info
         return (triple) -> {
-            double scale = triple.cfg.get(3);
-            int iconPx = Math.max(1, (int) Math.round(BASE_ICON_PX * scale));
             String text = triple.label;
-            int textW = mc.font.width(text);
-            int height = Math.max(iconPx, fontH);
             int color = parseHexColorOrDefault(triple.colorHex, 0xFFFFFFFF);
-            return new PartInfo(triple.icon, text, color, iconPx, textW, height);
+            return new PartInfo(triple.icon, text, color, triple.cfg);
         };
     }
+
+    static boolean hasPrinted = false;
 
     /**
      * Convenience: compute layout and immediately render it aligned according to alignment enum.
@@ -516,7 +936,13 @@ public class ClientEventHandlers {
      */
     public static void renderAligned(GuiGraphics gfx, Optional<Team> team, int kills, int assists, int deaths, KillCounterConfig.ClientConfig.Alignment alignment) {
         Layout layout = prepareLayout(team, kills, assists, deaths);
-        if (layout.width == 0 || layout.height == 0) return;
+        if (layout.width == 0 || layout.height == 0) {
+            if (!hasPrinted) {
+                LOGGER.warn("The layout has no width and height so will be skipped: \n" + layout);
+            }
+            hasPrinted = !hasPrinted;
+            return;
+        }
 
         // compute aligned position (you must provide this helper)
         java.awt.Point pos = getAlignedPos(alignment, layout.width, layout.height);

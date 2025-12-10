@@ -1,21 +1,17 @@
 package io.github.vickye2.kcounter.teams;
 
-import io.github.vickye2.kcounter.KillCounter;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraftforge.common.util.INBTSerializable;
+import net.minecraftforge.server.ServerLifecycleHooks;
 
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public class LevelTeamCapabilityImpl implements LevelTeamCapability, INBTSerializable<CompoundTag> {
     private final List<Team> teams = new CopyOnWriteArrayList<>();
-
-    @Override
-    public List<Team> listTeams() {
-        return Collections.unmodifiableList(teams);
-    }
 
     @Override
     public Optional<Team> getTeam(UUID teamId) {
@@ -33,10 +29,9 @@ public class LevelTeamCapabilityImpl implements LevelTeamCapability, INBTSeriali
     }
 
     @Override
-    public Team createTeam(String name, int colorARGB, String iconResLocation, boolean friendlyFire) {
+    public Team createTeam(String name, UUID creator, int colorARGB, TeamCommands.AvaIco icon, boolean friendlyFire) {
         UUID id = UUID.randomUUID();
-        ResourceLocation icon = (iconResLocation != null && !iconResLocation.isBlank()) ? ResourceLocation.fromNamespaceAndPath(KillCounter.MODID, iconResLocation) : null;
-        Team t = new Team(id, name, colorARGB, icon, friendlyFire);
+        Team t = new Team(id, creator, name, colorARGB, icon, friendlyFire);
         teams.add(t);
         return t;
     }
@@ -61,6 +56,9 @@ public class LevelTeamCapabilityImpl implements LevelTeamCapability, INBTSeriali
         if (opt.isEmpty()) return false;
         Team t = opt.get();
         t.removeMember(playerId);
+        if (t.getMembers().isEmpty()) {
+            deleteTeam(teamId);
+        }
         return true;
     }
 
@@ -93,5 +91,46 @@ public class LevelTeamCapabilityImpl implements LevelTeamCapability, INBTSeriali
     @Override
     public List<Team> getTeams() {
         return Collections.unmodifiableList(teams);
+    }
+
+    @Override
+    public void invitePlayerToTeam(UUID teamId, UUID playerId) {
+        getTeam(teamId).ifPresent(team -> {
+            team.addInvitedMember(playerId);
+        });
+    }
+
+    @Override
+    public void revokeInvite(UUID teamId, UUID playerId) {
+        getTeam(teamId).ifPresent(team -> {
+            team.removeInvitedMember(playerId);
+        });
+    }
+
+    @Override
+    public void acceptInvite(UUID teamId, UUID playerId) {
+        getTeam(teamId).ifPresent(team -> {
+            if (!team.hasInvitedMember(playerId) || team.hasMember(playerId)) return;
+            if (getTeamForPlayer(playerId).isPresent()) {
+                removePlayerFromTeam(
+                        getTeamForPlayer(playerId).get().getId(),
+                        playerId
+                );
+            }
+            team.getMembers().forEach(uuid -> {
+                var player = ServerLifecycleHooks.getCurrentServer()
+                        .getPlayerList().getPlayer(uuid);
+                var joiner = ServerLifecycleHooks.getCurrentServer()
+                        .getPlayerList().getPlayer(playerId);
+                if (player != null && team.canSeePlayerJoin(uuid)) {
+                    player.sendSystemMessage(
+                            Component.literal(joiner.getName().getString() + " joined your team.")
+                                    .withStyle(Style.EMPTY.withColor(0x22BB00))
+                    );
+                }
+            });
+            team.addMember(playerId);
+            team.removeInvitedMember(playerId);
+        });
     }
 }

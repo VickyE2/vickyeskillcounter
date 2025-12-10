@@ -16,7 +16,7 @@ public class CapabilityRegistrar {
 
     @SubscribeEvent
     public static void registerCaps(RegisterCapabilitiesEvent event) {
-        LOGGER.info("Registering capabilities");
+        LOGGER.debug("Registering capabilities");
         event.register(LevelTeamCapability.class);
         event.register(KillCounterStorage.class);
     }

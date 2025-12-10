@@ -2,9 +2,6 @@ package io.github.vickye2.kcounter.capabilitator;
 
 import net.minecraft.nbt.CompoundTag;
 
-import java.util.HashSet;
-import java.util.Set;
-
 public class KillCounterStorage {
     private int kills = 0;
     private int deaths = 0;
