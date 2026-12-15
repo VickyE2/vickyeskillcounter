@@ -20,13 +20,16 @@ public class HitboxRegistry {
 
 
     // Keep track of DamageSources processed per player per tick
-    private static final Map<UUID, Set<DamageSource>> tickTracker = new ConcurrentHashMap<>();
+    private static final Map<UUID, Set<DamageSource>> tickTracker =
+            new ConcurrentHashMap<>();
 
     public static boolean markDamageOnce(Player player, DamageSource src) {
-        Set<DamageSource> set = tickTracker.computeIfAbsent(player.getUUID(), id -> new HashSet<>());
-        if (set.contains(src)) return false;
-        set.add(src);
-        return true;
+        Set<DamageSource> set = tickTracker.computeIfAbsent(
+                player.getUUID(),
+                id -> ConcurrentHashMap.newKeySet()
+        );
+
+        return set.add(src);
     }
 
     // Call this at the start of each server tick to reset
@@ -45,6 +48,84 @@ public class HitboxRegistry {
                 DAMAGE_DATA.computeIfAbsent(hitPlayer.getUUID(), PlayerDamageProfile::new);
 
         profile.recordHit(region, damager, amount, src, deadOrDying);
+    }
+
+    /**
+     * Applies environmental damage through the player's delegated damage path.
+     *
+     * Damage is applied ONCE, regardless of how many regions are affected.
+     * Each affected region is registered in the damage profile.
+     */
+    public static boolean routeEnvironmentalDamage(
+            Player owner,
+            DamageSource source,
+            float amount,
+            HitboxEntity.Region... regions
+    ) {
+        if (owner == null || source == null || !owner.isAlive()) {
+            return false;
+        }
+
+        if (owner.level().isClientSide) {
+            return false;
+        }
+
+        // Prevent multiple hitboxes from processing the same source.
+        if (!markDamageOnce(owner, source)) {
+            return false;
+        }
+
+        // Apply damage through the permitted delegated damage path.
+        boolean applied = owner.hurt(
+                new DelegatedHitboxDamageSource(source),
+                amount
+        );
+
+        if (!applied) {
+            return false;
+        }
+
+        // Resolve the original damage source's attacker.
+        Entity damager = source.getEntity() != null
+                ? source.getEntity()
+                : source.getDirectEntity();
+
+        // Record the damage once, but register every affected region.
+        PlayerDamageProfile profile = DAMAGE_DATA.computeIfAbsent(
+                owner.getUUID(),
+                PlayerDamageProfile::new
+        );
+
+        profile.recordEnvironmentalHit(
+                regions,
+                damager,
+                amount,
+                source,
+                owner.isDeadOrDying()
+        );
+
+        return true;
+    }
+
+    /**
+     * Records a forced elimination, such as /kill.
+     *
+     * Does NOT apply damage. Vanilla remains responsible for killing the player.
+     */
+    public static void recordForcedDeath(
+            Player owner,
+            DamageSource source
+    ) {
+        if (owner == null || source == null || owner.level().isClientSide) {
+            return;
+        }
+
+        PlayerDamageProfile profile = DAMAGE_DATA.computeIfAbsent(
+                owner.getUUID(),
+                PlayerDamageProfile::new
+        );
+
+        profile.recordForcedDeath(source);
     }
 
     public static PlayerDamageProfile getAndRemoveFor(UUID playerID) {
@@ -75,6 +156,7 @@ public class HitboxRegistry {
         public static class DamageLister {
             public ItemStack weaponUsed;
             public EntityType<?> directCauser = null; // In case of Projectiles
+            public String damageType = "unknown";
 
             public DamageLister(ItemStack item, EntityType<?> directCauser) {
                 this.weaponUsed = item;
@@ -133,6 +215,11 @@ public class HitboxRegistry {
             if (src.getDirectEntity() instanceof Projectile proj) {
                 dmg.directCauser = proj.getType();
             }
+            dmg.damageType = src.typeHolder()
+                    .unwrapKey()
+                    .map(key -> key.location().toString())
+                    .orElse("environment");
+
             info.damageList.add(dmg);
 
             info.regionsHit.computeIfAbsent(region, k -> new AtomicInteger()).addAndGet(1);
@@ -143,6 +230,104 @@ public class HitboxRegistry {
                         .computeIfAbsent(damager.getUUID(), id -> new ArrayList<>())
                         .add(info);
             }
+        }
+
+        public void recordEnvironmentalHit(
+                HitboxEntity.Region[] regions,
+                Entity damager,
+                float damage,
+                DamageSource src,
+                boolean deadOrDying
+        ) {
+            UUID key = getDamagerKey(damager, owner);
+
+            HitInfo info = hits.computeIfAbsent(
+                    key,
+                    id -> new HitInfo()
+            );
+
+            // Damage is accumulated only ONCE.
+            info.totalDamage += damage;
+
+            if (deadOrDying) {
+                info.wasKillingShot = true;
+            }
+
+            updateAttackerInformation(info, damager);
+
+            // Record the damage source once.
+            addDamageInformation(info, src);
+
+            // Register every affected body region.
+            if (regions != null) {
+                for (HitboxEntity.Region region : regions) {
+                    if (region == null) continue;
+
+                    info.regionsHit
+                            .computeIfAbsent(region, k -> new AtomicInteger())
+                            .incrementAndGet();
+                }
+            }
+
+            // Register encounter information.
+            if (damager != null) {
+                ENCOUNTERS
+                        .computeIfAbsent(damager.getUUID(), id ->
+                                new java.util.concurrent.CopyOnWriteArrayList<>())
+                        .add(info);
+            }
+        }
+
+        /**
+         * Records a forced death without inventing a damage amount.
+         */
+        public void recordForcedDeath(DamageSource source) {
+            UUID key = getDamagerKey(null, owner);
+
+            HitInfo info = hits.computeIfAbsent(
+                    key,
+                    id -> new HitInfo()
+            );
+
+            info.wasKillingShot = true;
+
+            // Keep the source in the damage listing.
+            addDamageInformation(info, source);
+
+            info.regionsHit
+                    .computeIfAbsent(HitboxEntity.Region.NONE, k -> new AtomicInteger())
+                    .incrementAndGet();
+        }
+
+        private void updateAttackerInformation(HitInfo info, Entity damager) {
+            if (damager instanceof Player player) {
+                info.attackerUuid = player.getUUID();
+                info.attackerIsPlayer = true;
+                info.attackerName = player.getName().getString();
+            } else if (damager instanceof LivingEntity living) {
+                info.attackerMob = living.getId();
+                info.attackerIsPlayer = false;
+
+                info.attackerEntityType = ForgeRegistries.ENTITY_TYPES
+                        .getKey(living.getType())
+                        .toString();
+
+                info.attackerName = living.getName().getString();
+            }
+        }
+
+        private void addDamageInformation(HitInfo info, DamageSource src) {
+            DamageLister dmg = new DamageLister();
+
+            if (src.getEntity() instanceof LivingEntity living) {
+                dmg.weaponUsed = living.getMainHandItem().copy();
+            }
+
+            if (src.getDirectEntity() instanceof Projectile projectile) {
+                dmg.directCauser = projectile.getType();
+            }
+
+            info.damageList.add(dmg);
         }
     }
 

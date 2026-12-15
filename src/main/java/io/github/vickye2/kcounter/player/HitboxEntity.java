@@ -665,25 +665,9 @@ public class HitboxEntity extends LivingEntity {
     @Override
     public @NotNull InteractionResult interact(@NotNull Player player, @NotNull InteractionHand hand) {
         if (player.level().isClientSide()) return InteractionResult.PASS;
+        if (player.getUUID() == owner.getUUID()) return InteractionResult.PASS;
 
-        double reach = player.getAttributeValue(net.minecraftforge.common.ForgeMod.ENTITY_REACH.get());
-        Vec3 eyePos = player.getEyePosition(1.0F);
-        Vec3 lookVec = player.getViewVector(1.0F);
-        Vec3 end = eyePos.add(lookVec.scale(reach));
-        BlockHitResult bhr = player.level().clip(new ClipContext(eyePos, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player));
-
-        if (bhr.getType() == HitResult.Type.BLOCK) {
-            ItemStack stack = player.getItemInHand(hand);
-            UseOnContext ctx = new UseOnContext(player, hand, bhr);
-            InteractionResult itemResult = stack.useOn(ctx);
-            if (itemResult.consumesAction()) return InteractionResult.SUCCESS;
-
-            BlockState state = player.level().getBlockState(bhr.getBlockPos());
-            InteractionResult blockRes = state.use(player.level(), player, hand, bhr);
-            if (blockRes.consumesAction()) return InteractionResult.SUCCESS;
-        }
-
-        return InteractionResult.PASS;
+        return owner.interact(player, hand);
     }
 
     @Override
@@ -815,29 +799,17 @@ public class HitboxEntity extends LivingEntity {
     public boolean hurt(@NotNull DamageSource source, float amount) {
         if (owner == null || !owner.isAlive() || owner.isDeadOrDying())
             return false;
+        if (source.getEntity() == owner || source.getDirectEntity() == owner) return false;
 
         if (source.is(DamageTypes.CRAMMING)) return false;
         if (source.is(DamageTypes.IN_WALL) && !owner.isInWall()) return false;
 
         // Prevent multiple hitboxes from stacking damage on the same tick for the same source
-        if (source.getEntity() == owner || source.getDirectEntity() == owner) return false;
         if (!HitboxRegistry.markDamageOnce(owner, source)) {
             return false;
         }
+
         System.out.printf("IVE BEEN HITTTTTTTTTTTTTTTTTTTT!! %s%n", this.region);
-
-        // Determine which region(s) to target based on damage type
-        HitboxEntity.Region[] targetRegions;
-
-        if (source.is(DamageTypes.FALL)) {
-            targetRegions = new HitboxEntity.Region[]{Region.LEG_LEFT, Region.LEG_RIGHT};
-        } else if (source.is(DamageTypes.DROWN)) {
-            targetRegions = new HitboxEntity.Region[]{Region.NONE};
-        } else if (source.is(DamageTypes.ON_FIRE) || source.is(DamageTypes.IN_FIRE) || source.is(DamageTypes.LAVA)) {
-            targetRegions = new HitboxEntity.Region[]{Region.TORSO, Region.LEG_LEFT, Region.LEG_RIGHT};
-        } else {
-            targetRegions = new HitboxEntity.Region[]{this.region};
-        }
 
         float multiplier;
         try {
@@ -846,15 +818,14 @@ public class HitboxEntity extends LivingEntity {
             multiplier = 1.0f;
         }
 
-        owner.hurt(new DelegatedHitboxDamageSource(source), amount * multiplier);
+        float totalAmount = amount;
 
-        for (Region r : targetRegions) {
-            HitboxRegistry.onHit(owner, r, source, amount * multiplier, owner.isDeadOrDying());
-        }
+        owner.hurt(new DelegatedHitboxDamageSource(source), totalAmount);
+
+        HitboxRegistry.onHit(owner, this.region, source, totalAmount, owner.isDeadOrDying());
 
         return true;
     }
-
 
     public Region getRegion() {
         return region;

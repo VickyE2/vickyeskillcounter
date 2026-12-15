@@ -67,7 +67,7 @@ public abstract class PlayerDamageNullifierMixin {
     /**
      * 6. Disable raytrace selection (can't be picked).
      */
-    @Inject(method = "isPickable", at = @At("HEAD"), cancellable = true)
+    // @Inject(method = "isPickable", at = @At("HEAD"), cancellable = true)
     private void noPick(CallbackInfoReturnable<Boolean> cir) {
         Entity e = (Entity) (Object) this;
         if (e instanceof Player) {

@@ -24,6 +24,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import java.util.List;
 import java.util.Optional;
 
+import static net.minecraft.util.Mth.clamp;
+
 @Mixin(Mob.class)
 public abstract class MobTargetHitboxMixin {
 
@@ -54,7 +56,7 @@ public abstract class MobTargetHitboxMixin {
             // targetSelector.addGoal(2,
             //         new NearestAttackableTargetGoal<>(mob, HitboxEntity.class, true));
 
-            HitboxEntity best = vickyeskillcounter$findBestHitboxOnRay(mob.level(), targetPlayer, eye, end, mob);
+            HitboxEntity best = vickyeskillcounter$findBestHitboxOnRay(mob.level(), targetPlayer, mob);
             if (best != null) {
                 System.out.println("TARGETED: [ " + best.getRegion() + " ]");
                 this.setTarget(best);
@@ -69,77 +71,94 @@ public abstract class MobTargetHitboxMixin {
         }
     }
 
-    @Unique
-    private HitboxEntity vickyeskillcounter$findBestHitboxOnRay(Level level, Player player, Vec3 start, Vec3 end, Mob mob) {
-        // search radius around the player for hitboxes
-        double searchRadius = Math.max(2.0, mob.getBbWidth() + 1.0);
-        AABB searchBox = player.getBoundingBox().inflate(mob.getAttributeValue(Attributes.FOLLOW_RANGE)).inflate(searchRadius);
 
-        List<HitboxEntity> candidates = level.getEntitiesOfClass(HitboxEntity.class,
-                searchBox, h -> h.getOwner() != null && h.getOwner().getUUID().equals(player.getUUID()));
+    @Unique
+    private HitboxEntity vickyeskillcounter$findBestHitboxOnRay(
+            Level level,
+            Player player,
+            Mob mob
+    ) {
+        double searchRadius = Math.max(2.0, mob.getBbWidth() + 1.0);
+
+        AABB searchBox = player.getBoundingBox()
+                .inflate(mob.getAttributeValue(Attributes.FOLLOW_RANGE))
+                .inflate(searchRadius);
+
+        List<HitboxEntity> candidates = level.getEntitiesOfClass(
+                HitboxEntity.class,
+                searchBox,
+                h -> h.getOwner() != null
+                        && h.getOwner().getUUID().equals(player.getUUID())
+        );
 
         if (candidates.isEmpty()) return null;
 
-        // prefer torso immediately (keep your old behavior)
-        for (HitboxEntity h : candidates) {
-            Optional<Vec3> hit = h.getBoundingBox().clip(start, end);
-            if (hit.isPresent() && h.getRegion() == HitboxEntity.Region.TORSO) return h;
+        // --------------------------------------------------
+        // 1. Determine preferred regions using relative height
+        // --------------------------------------------------
+
+        double mobHeight = mob.getBbHeight();
+        double playerHeight = player.getBbHeight();
+
+        // Tolerance prevents tiny height differences from changing targeting.
+        double tolerance = 0.20;
+
+        List<HitboxEntity.Region> preferredRegions;
+
+        if (mobHeight > playerHeight + tolerance) {
+            // Taller mobs prefer the head.
+            preferredRegions = List.of(
+                    HitboxEntity.Region.HEAD
+            );
+
+        } else if (mobHeight < playerHeight - tolerance) {
+            // Shorter mobs prefer the legs.
+            preferredRegions = List.of(
+                    HitboxEntity.Region.LEG_LEFT,
+                    HitboxEntity.Region.LEG_RIGHT
+            );
+
+        } else {
+            // Equal-height mobs prefer torso and arms.
+            preferredRegions = List.of(
+                    HitboxEntity.Region.TORSO,
+                    HitboxEntity.Region.ARM_LEFT,
+                    HitboxEntity.Region.ARM_RIGHT
+            );
         }
 
-        // config: list of weights indexed by Region.ordinal()
-        List<Float> prefs = io.github.vickye2.kcounter.KillCounterConfig.mobHitboxTargetPreference;
-        // safe fallback if config missing/short
-        float defaultPref = 0.5f;
+        // --------------------------------------------------
+        // 2. Find ray-intersecting candidates
+        // --------------------------------------------------
 
         HitboxEntity best = null;
         double bestScore = -Double.MAX_VALUE;
-        HitboxEntity nearest = null;
-        double bestDistSq = Double.MAX_VALUE;
 
-        // approximate melee reach (tweakable). We'll base on mob size with a baseline.
-        double meleeReach = 2.0 + mob.getBbWidth(); // tweak per mob type if desired
-        double meleeReachSq = meleeReach * meleeReach;
-
-        double eyeY = mob.getEyeY();
         for (HitboxEntity h : candidates) {
-            Optional<Vec3> hitOpt = h.getBoundingBox().clip(start, end);
-            if (hitOpt.isEmpty()) continue;
-            Vec3 hitPoint = hitOpt.get();
 
-            // EXACT distance (from mob eye to the hit point)
-            double distSq = start.distanceToSqr(hitPoint); // start == mob eye position passed in
-            if (distSq < bestDistSq) {
-                bestDistSq = distSq;
-                nearest = h;
+            if (!preferredRegions.contains(h.getRegion())) continue;
+
+            // --------------------------------------------------
+            // 3. Region preference
+            // --------------------------------------------------
+
+            int regionPriority = preferredRegions.indexOf(h.getRegion());
+
+            // Preferred regions receive higher scores.
+            // Other regions remain valid fallback targets.
+            double regionScore;
+
+            if (regionPriority >= 0) {
+                regionScore = 1.0 - (regionPriority * 0.15);
+            } else {
+                regionScore = 0.25;
             }
 
-            // region preference weight
-            int idx = Math.max(0, Math.min(prefs.size()-1, h.getRegion().ordinal()));
-            float pref = prefs.size() > idx ? prefs.get(idx) : defaultPref;
+            // --------------------------------------------------
+            // 6. Final score
+            // --------------------------------------------------
 
-            // is the hitpoint roughly within attack reach?
-            boolean withinMelee = distSq <= meleeReachSq;
-
-            // vertical penalty: how far above/below the mob eye is the hit?
-            double verticalDelta = hitPoint.y - eyeY;
-            // allow small upward reach depending on mob; giants like spiders might have more — tweak as needed
-            final double maxUp = 1.0;   // how far upward the mob can comfortably reach
-            final double maxDown = 1.5; // how far down it can reach (for short mobs)
-            double verticalPenalty = 0.0;
-            if (verticalDelta > maxUp) {
-                verticalPenalty = (verticalDelta - maxUp) / 2.0; // grow penalty with height
-            } else if (verticalDelta < -maxDown) {
-                verticalPenalty = (-verticalDelta - maxDown) / 2.0; // penalty for far below
-            }
-            verticalPenalty = Math.min(1.0, Math.max(0.0, verticalPenalty)); // clamp 0..1
-
-            // score formula: preference scaled by reachability, distance, and vertical penalty
-            double reachFactor = withinMelee ? 1.0 : 0.2; // unreachable but visible still gets small chance
-            double distanceFactor = 1.0 / (1.0 + distSq); // closer gets larger factor
-            double score = pref * reachFactor * distanceFactor * (1.0 - verticalPenalty);
-
-            // small tie-breaker bias favoring nearer
-            score -= distSq * 1e-6;
+            double score = regionScore;
 
             if (score > bestScore) {
                 bestScore = score;
@@ -147,8 +166,7 @@ public abstract class MobTargetHitboxMixin {
             }
         }
 
-        // if best is unreachable (small score) but nearest exists, fall back to nearest reachable candidate
-        if (best == null && nearest != null) return nearest;
         return best;
     }
+
 }

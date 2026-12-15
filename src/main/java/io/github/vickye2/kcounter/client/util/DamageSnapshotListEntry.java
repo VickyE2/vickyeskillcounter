@@ -89,7 +89,8 @@ public class DamageSnapshotListEntry extends ContainerObjectSelectionList.Entry<
         var name = (otherPlayer == main_owner) ? "SELF" :
                         killerEntity != null ?
                                 killerEntity.getName().getString() :
-                                "ENVIRONMENT";
+                                combined.received.damageList
+                                    .get(combined.received.damageList.size() - 1).damageType.toUpperCase();
 
         int charCount = name.length();
 

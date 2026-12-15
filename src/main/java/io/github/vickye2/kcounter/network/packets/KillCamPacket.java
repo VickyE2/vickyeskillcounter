@@ -126,6 +126,7 @@ public record KillCamPacket(
             boolean hasDirect = data.directCauser != null;
             buf.writeBoolean(hasDirect);
             if (hasDirect) buf.writeResourceLocation(EntityType.getKey(data.directCauser));
+            buf.writeUtf(data.damageType);
         }
     }
 
@@ -173,6 +174,8 @@ public record KillCamPacket(
                 ensureReadable(buf, 4); // resource location min check (actual method reads variable-length UTF)
                 data.directCauser = ForgeRegistries.ENTITY_TYPES.getValue(buf.readResourceLocation());
             } else data.directCauser = null;
+
+            data.damageType = buf.readUtf();
 
             entry.damageList.add(data);
         }
