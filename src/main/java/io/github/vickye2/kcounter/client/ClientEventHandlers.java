@@ -12,12 +12,14 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.PlayerFaceRenderer;
 import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.entity.ItemRenderer;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.DefaultPlayerSkin;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.TextColor;
 import net.minecraft.resources.ResourceLocation;
@@ -26,6 +28,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.RenderGuiOverlayEvent;
 import net.minecraftforge.client.event.RenderNameTagEvent;
@@ -86,27 +89,157 @@ public class ClientEventHandlers {
 
         var teamOpt = getTeam(player);
         var stats = ClientStatsCache.get(player.getUUID());
-        event.setContent(
-                Component.literal(event.getContent().getString())
-                        .append("   ")
-                        .append(Component.literal("K: ")
-                                .setStyle(Style.EMPTY.withColor(TextColor.parseColor(clientCounterKDAColors.get(0))))
-                                .append("" + stats.kills()))
-                        .append(Component.literal("A: ")
-                                .setStyle(Style.EMPTY.withColor(TextColor.parseColor(clientCounterKDAColors.get(1))))
-                                .append("" + stats.assists()))
-                        .append(Component.literal("D: ")
-                                .setStyle(Style.EMPTY.withColor(TextColor.parseColor(clientCounterKDAColors.get(2))))
-                                .append("" + stats.deaths()))
-        );
+        MutableComponent content = event.getContent().copy()
+                .append("   ")
+                .append(
+                        Component.literal("K: ")
+                                .setStyle(Style.EMPTY.withColor(
+                                        TextColor.parseColor(clientCounterKDAColors.get(0))
+                                ))
+                                .append(String.valueOf(stats.kills()))
+                )
+                .append(
+                        Component.literal("A: ")
+                                .setStyle(Style.EMPTY.withColor(
+                                        TextColor.parseColor(clientCounterKDAColors.get(1))
+                                ))
+                                .append(String.valueOf(stats.assists()))
+                )
+                .append(
+                        Component.literal("D: ")
+                                .setStyle(Style.EMPTY.withColor(
+                                        TextColor.parseColor(clientCounterKDAColors.get(2))
+                                ))
+                                .append(String.valueOf(stats.deaths()))
+                );
 
-        if (teamOpt.isEmpty()) return;
-        ResourceLocation icon = teamOpt.get().getIcon(); // your icon resource
+        event.setContent(content);
+
+
+        teamOpt.ifPresent(team ->
+                drawTeamIcon(event, player, team.getIcon())
+        );
+    }
+
+    private static void drawTeamIcon(
+            RenderNameTagEvent event,
+            Player player,
+            ResourceLocation texture
+    ) {
+        Minecraft mc = Minecraft.getInstance();
         PoseStack poseStack = event.getPoseStack();
 
-        int size = 16; // icon size in pixels
-        drawTextureCentered(poseStack, icon, size);
+        poseStack.pushPose();
+
+        try {
+            // Match vanilla's nameplate position.
+            poseStack.translate(
+                    0.0D,
+                    player.getNameTagOffsetY(),
+                    0.0D
+            );
+
+            // Face the camera.
+            poseStack.mulPose(
+                    mc.getEntityRenderDispatcher().cameraOrientation()
+            );
+
+            // Match vanilla's nameplate scaling.
+            poseStack.scale(-0.025F, -0.025F, 0.025F);
+
+            // Icon dimensions are now in font pixels.
+            float size = 8.0F;
+            float gap = 2.0F;
+
+            // Position the icon after the entire nameplate text.
+            float x = mc.font.width(event.getContent()) / 2.0F + gap;
+            float y = 0.0F;
+
+            var matrix = poseStack.last().pose();
+            var normal = poseStack.last().normal();
+
+            VertexConsumer buffer = event.getMultiBufferSource()
+                    .getBuffer(RenderType.entityTranslucent(texture));
+
+            int light = event.getPackedLight();
+
+            // Top-left
+            buffer.vertex(matrix, x, y, 0)
+                    .color(255, 255, 255, 255)
+                    .uv(0, 0)
+                    .overlayCoords(OverlayTexture.NO_OVERLAY)
+                    .uv2(light)
+                    .normal(normal, 0, 0, 1)
+                    .endVertex();
+
+            // Bottom-left
+            buffer.vertex(matrix, x, y + size, 0)
+                    .color(255, 255, 255, 255)
+                    .uv(0, 1)
+                    .overlayCoords(OverlayTexture.NO_OVERLAY)
+                    .uv2(light)
+                    .normal(normal, 0, 0, 1)
+                    .endVertex();
+
+            // Bottom-right
+            buffer.vertex(matrix, x + size, y + size, 0)
+                    .color(255, 255, 255, 255)
+                    .uv(1, 1)
+                    .overlayCoords(OverlayTexture.NO_OVERLAY)
+                    .uv2(light)
+                    .normal(normal, 0, 0, 1)
+                    .endVertex();
+
+            // Top-right
+            buffer.vertex(matrix, x + size, y, 0)
+                    .color(255, 255, 255, 255)
+                    .uv(1, 0)
+                    .overlayCoords(OverlayTexture.NO_OVERLAY)
+                    .uv2(light)
+                    .normal(normal, 0, 0, 1)
+                    .endVertex();
+
+        } finally {
+            poseStack.popPose();
+        }
     }
+
+    /**
+     * Draws a square texture centered at the current PoseStack origin.
+     *
+     * @param poseStack the PoseStack from the render event (push before calling, pop after)
+     * @param texture   the ResourceLocation to draw (e.g. new ResourceLocation("mymod", "textures/icons/red.png"))
+     * @param pixelSize size in screen pixels for the quad (will be transformed by your scale)
+     */
+    public static void drawTextureCentered(PoseStack poseStack, ResourceLocation texture, int pixelSize) {
+        // Bind texture & shader
+        RenderSystem.setShader(GameRenderer::getPositionTexShader);
+        RenderSystem.setShaderTexture(0, texture);
+
+        // Enable blending (for PNG alpha)
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+
+        // Get matrix from pose stack (the current transform)
+        Matrix4f mat = poseStack.last().pose();
+
+        Tesselator t = Tesselator.getInstance();
+        BufferBuilder buf = t.getBuilder();
+
+        float half = pixelSize / 2f;
+        // texture coordinates px: 0..1
+        float u0 = 0f, v0 = 0f, u1 = 1f, v1 = 1f;
+
+        buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
+        buf.vertex(mat, -half, -half, 0f).uv(u0, v0).endVertex();
+        buf.vertex(mat,  half, -half, 0f).uv(u1, v0).endVertex();
+        buf.vertex(mat,  half,  half, 0f).uv(u1, v1).endVertex();
+        buf.vertex(mat, -half,  half, 0f).uv(u0, v1).endVertex();
+        t.end();
+
+        RenderSystem.disableBlend();
+    }
+
 
     // Helper: convert ARGB int to normalized floats
     private static float[] intToRGBA(int argb) {
@@ -177,43 +310,6 @@ public class ClientEventHandlers {
         // restore default shader color (defensive)
         RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
     }
-
-    /**
-     * Draws a square texture centered at the current PoseStack origin.
-     *
-     * @param poseStack the PoseStack from the render event (push before calling, pop after)
-     * @param texture   the ResourceLocation to draw (e.g. new ResourceLocation("mymod", "textures/icons/red.png"))
-     * @param pixelSize size in screen pixels for the quad (will be transformed by your scale)
-     */
-    public static void drawTextureCentered(PoseStack poseStack, ResourceLocation texture, int pixelSize) {
-        // Bind texture & shader
-        RenderSystem.setShader(GameRenderer::getPositionTexShader);
-        RenderSystem.setShaderTexture(0, texture);
-
-        // Enable blending (for PNG alpha)
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-
-        // Get matrix from pose stack (the current transform)
-        Matrix4f mat = poseStack.last().pose();
-
-        Tesselator t = Tesselator.getInstance();
-        BufferBuilder buf = t.getBuilder();
-
-        float half = pixelSize / 2f;
-        // texture coordinates px: 0..1
-        float u0 = 0f, v0 = 0f, u1 = 1f, v1 = 1f;
-
-        buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
-        buf.vertex(mat, -half, -half, 0f).uv(u0, v0).endVertex();
-        buf.vertex(mat,  half, -half, 0f).uv(u1, v0).endVertex();
-        buf.vertex(mat,  half,  half, 0f).uv(u1, v1).endVertex();
-        buf.vertex(mat, -half,  half, 0f).uv(u0, v1).endVertex();
-        t.end();
-
-        RenderSystem.disableBlend();
-    }
-
     @SubscribeEvent
     public static void onTab(RenderGuiOverlayEvent.@NotNull Pre event) {
         if (event.getOverlay() != VanillaGuiOverlay.PLAYER_LIST.type()) return;

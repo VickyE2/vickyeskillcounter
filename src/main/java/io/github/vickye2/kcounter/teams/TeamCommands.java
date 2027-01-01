@@ -7,6 +7,7 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import com.mojang.logging.LogUtils;
 import io.github.vickye2.kcounter.capabilitator.KillCounterStorage;
 import io.github.vickye2.kcounter.client.ClientStatsCache;
 import io.github.vickye2.kcounter.handler.SyncUtils;
@@ -26,6 +27,8 @@ import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.server.command.EnumArgument;
 import org.antlr.v4.runtime.misc.Pair;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -35,6 +38,7 @@ import static io.github.vickye2.kcounter.handler.EventHandlers.getStorageFor;
 
 @Mod.EventBusSubscriber(modid = io.github.vickye2.kcounter.KillCounter.MODID)
 public class TeamCommands {
+    private static final Logger LOGGER = LogManager.getLogger();
     public enum AvaIco {
         RED_FOX("textures/team_logos/red_fox.png", '\uE000'),
         CREEPERS("textures/team_logos/creepers.png", '\uE001'),
@@ -70,6 +74,94 @@ public class TeamCommands {
                                             .append(" kill counter stats."), false);
                                     return 1;
                                 }))
+        );
+
+        d.register(
+                Commands.literal("kc_modify")
+                        .then(Commands.argument("player", EntityArgument.player())
+
+                                // No additional arguments = reset all.
+                                .executes(ctx -> {
+                                    ServerPlayer player =
+                                            EntityArgument.getPlayer(ctx, "player");
+
+                                    KillCounterStorage storage = getStorageFor(player);
+                                    storage.resetAll();
+
+                                    SyncUtils.onStatsChanged(player);
+
+                                    ctx.getSource().sendSuccess(
+                                            () -> Component.literal("Successfully reset ")
+                                                    .append(player.getName())
+                                                    .append(" kill counter stats."),
+                                            true
+                                    );
+
+                                    return 1;
+                                })
+
+                                // Optional K D A arguments.
+                                .then(Commands.argument(
+                                        "stats",
+                                        StringArgumentType.greedyString()
+                                ).executes(ctx -> {
+                                    ServerPlayer player =
+                                            EntityArgument.getPlayer(ctx, "player");
+
+                                    String[] values = StringArgumentType
+                                            .getString(ctx, "stats")
+                                            .trim()
+                                            .split("\\s+");
+
+                                    if (values.length < 1 || values.length > 3) {
+                                        ctx.getSource().sendFailure(
+                                                Component.literal(
+                                                        "Expected 1-3 values: [kills] [deaths] [assists]."
+                                                )
+                                        );
+                                        return 0;
+                                    }
+
+                                    KillCounterStorage storage = getStorageFor(player);
+
+                                    try {
+                                        if (values.length >= 1) {
+                                            storage.setKills(
+                                                    modifyValue(values[0], storage.getKills())
+                                            );
+                                        }
+
+                                        if (values.length >= 2) {
+                                            storage.setDeaths(
+                                                    modifyValue(values[1], storage.getDeaths())
+                                            );
+                                        }
+
+                                        if (values.length >= 3) {
+                                            storage.setAssists(
+                                                    modifyValue(values[2], storage.getAssists())
+                                            );
+                                        }
+
+                                    } catch (IllegalArgumentException e) {
+                                        ctx.getSource().sendFailure(
+                                                Component.literal(e.getMessage())
+                                        );
+                                        return 0;
+                                    }
+
+                                    SyncUtils.onStatsChanged(player);
+
+                                    ctx.getSource().sendSuccess(
+                                            () -> Component.literal("Successfully modified ")
+                                                    .append(player.getName())
+                                                    .append("'s KDA statistics."),
+                                            true
+                                    );
+
+                                    return 1;
+                                }))
+                        )
         );
 
         d.register(Commands.literal("kc_team")
@@ -477,8 +569,8 @@ public class TeamCommands {
                                             return 1;
                                         })))
                         .then(Commands.literal("settings")
-                                .requires(src -> src.getEntity() instanceof ServerPlayer player &&
-                                        Team.getTeam(player).map(t -> t.canManageSettings(player.getUUID())).orElse(false))
+                                // Only restrict the command to actual players here.
+                                .requires(src -> src.getEntity() instanceof ServerPlayer)
                                 .then(Commands.literal("name")
                                         .then(Commands.argument("newName", StringArgumentType.greedyString())
                                                 .executes(ctx -> {
@@ -489,11 +581,14 @@ public class TeamCommands {
                                         )
                                 )
                                 .then(Commands.literal("color")
-                                        .then(Commands.argument("argb", IntegerArgumentType.integer())
+                                        .then(Commands.argument("argb", StringArgumentType.word())
                                                 .executes(ctx -> {
                                                     ServerPlayer p = ctx.getSource().getPlayerOrException();
-                                                    int argb = IntegerArgumentType.getInteger(ctx, "argb");
-                                                    return changeColor(ctx.getSource(), p, argb);
+                                                    String color = StringArgumentType.getString(ctx, "argb");
+                                                    LOGGER.debug("Received color {}", color);
+                                                    int colorInt = parseColor(color);
+                                                    LOGGER.debug("Parsed color {} to {}", color, colorInt);
+                                                    return changeColor(ctx.getSource(), p, colorInt);
                                                 })
                                         )
                                 )
@@ -619,7 +714,13 @@ public class TeamCommands {
     }
 
     private static int changeColor(CommandSourceStack src, ServerPlayer p, int col) {
+        LOGGER.debug("Trying to acquire team for {}", p.getName());
         Team team = Team.getTeam(p).orElseThrow();
+        LOGGER.debug("Acquired team {}", team.getName());
+        if (!team.canManageSettings(p.getUUID())) {
+            src.sendFailure(Component.literal("You do not have permission."));
+            return 0;
+        }
         team.setColorARGB(col);
         saveTeam(src.getLevel(), team);
         src.sendSuccess(() -> Component.literal("Team color updated."), false);
@@ -628,6 +729,10 @@ public class TeamCommands {
 
     private static int setFriendlyFire(CommandSourceStack src, ServerPlayer p, boolean ff) {
         Team team = Team.getTeam(p).orElseThrow();
+        if (!team.canManageSettings(p.getUUID())) {
+            src.sendFailure(Component.literal("You do not have permission."));
+            return 0;
+        }
         team.setFriendlyFire(ff);
         saveTeam(src.getLevel(), team);
         src.sendSuccess(() -> Component.literal("Team friendly fire updated."), false);
@@ -636,6 +741,10 @@ public class TeamCommands {
 
     private static int changeIcon(CommandSourceStack src, ServerPlayer p, TeamCommands.AvaIco icon) {
         Team team = Team.getTeam(p).orElseThrow();
+        if (!team.canManageSettings(p.getUUID())) {
+            src.sendFailure(Component.literal("You do not have permission."));
+            return 0;
+        }
         team.setIcon(icon);
         saveTeam(src.getLevel(), team);
         src.sendSuccess(() -> Component.literal("Team icon updated."), false);
@@ -668,6 +777,10 @@ public class TeamCommands {
 
     private static int changeRole(CommandSourceStack src, ServerPlayer executor, ServerPlayer target, Team.TeamRole role) {
         Team team = Team.getTeam(executor).orElseThrow();
+        if (!team.canManageSettings(executor.getUUID())) {
+            src.sendFailure(Component.literal("You do not have permission."));
+            return 0;
+        }
 
         Pair<String, Boolean> result = team.setRole(target.getUUID(), role);
         if (!result.b) {
@@ -681,6 +794,10 @@ public class TeamCommands {
 
     private static int addOverride(CommandSourceStack src, ServerPlayer p, Team.Overrides o) {
         Team team = Team.getTeam(p).orElseThrow();
+        if (!team.canManageSettings(p.getUUID())) {
+            src.sendFailure(Component.literal("You do not have permission."));
+            return 0;
+        }
         if (team.addOverride(o)) {
             saveTeam(src.getLevel(), team);
             src.sendSuccess(() -> Component.literal("Override added."), false);
@@ -692,6 +809,10 @@ public class TeamCommands {
 
     private static int removeOverride(CommandSourceStack src, ServerPlayer p, Team.Overrides o) {
         Team team = Team.getTeam(p).orElseThrow();
+        if (!team.canManageSettings(p.getUUID())) {
+            src.sendFailure(Component.literal("You do not have permission."));
+            return 0;
+        }
         if (team.removeOverride(o)) {
             saveTeam(src.getLevel(), team);
             src.sendSuccess(() -> Component.literal("Override removed."), false);
@@ -703,6 +824,10 @@ public class TeamCommands {
 
     private static int listOverride(CommandSourceStack src, ServerPlayer p) {
         Team team = Team.getTeam(p).orElseThrow();
+        if (!team.canManageSettings(p.getUUID())) {
+            src.sendFailure(Component.literal("You do not have permission."));
+            return 0;
+        }
         src.sendSuccess(() -> Component.literal("Overrides: ")
                 .append(String.join(", ", team.getOverrides()
                         .stream().map(Team.Overrides::name).toList()
@@ -712,6 +837,10 @@ public class TeamCommands {
 
     private static int clearInvites(CommandSourceStack src, ServerPlayer p) {
         Team team = Team.getTeam(p).orElseThrow();
+        if (!team.canManageSettings(p.getUUID())) {
+            src.sendFailure(Component.literal("You do not have permission."));
+            return 0;
+        }
         team.getInvitedMembers().clear();
         saveTeam(src.getLevel(), team);
         src.sendSuccess(() -> Component.literal("All invites cleared."), false);
@@ -730,12 +859,59 @@ public class TeamCommands {
     }
 
     private static int parseColor(String hex) {
+        if (hex == null) return 0xFFFFFFFF;
         if (hex.startsWith("#")) hex = hex.substring(1);
+
         try {
-            int rgb = Integer.parseInt(hex, 16) & 0xFFFFFF;
-            return 0xFF000000 | rgb;
-        } catch (Exception e) {
-            return 0xFFFFFFFF;
+            if (hex.length() == 6) {
+                return 0xFF000000 | Integer.parseInt(hex, 16);
+            } else if (hex.length() == 8) {
+                return (int) Long.parseLong(hex, 16);
+            }
+        } catch (NumberFormatException ignored) {
+        }
+
+        return 0xFFFFFFFF;
+    }
+
+    private static int modifyValue(String input, int current) {
+        input = input.trim();
+
+        if (input.equals("~")) {
+            return current;
+        }
+
+        try {
+            int result;
+
+            if (input.startsWith("~")) {
+                // Relative modification.
+                String offset = input.substring(1);
+
+                if (offset.isEmpty()) {
+                    return current;
+                }
+
+                result = Math.addExact(current, Integer.parseInt(offset));
+
+            } else {
+                // Absolute assignment.
+                result = Integer.parseInt(input);
+            }
+
+            if (result < 0) {
+                throw new IllegalArgumentException(
+                        "KDA statistics cannot be negative."
+                );
+            }
+
+            return result;
+
+        } catch (NumberFormatException | ArithmeticException e) {
+            throw new IllegalArgumentException(
+                    "Invalid statistic value: '" + input
+                            + "'. Expected a number, ~, or ~offset."
+            );
         }
     }
 }

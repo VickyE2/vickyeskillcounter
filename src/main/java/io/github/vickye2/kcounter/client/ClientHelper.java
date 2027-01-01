@@ -31,4 +31,17 @@ public class ClientHelper {
 
         KillCamClient.startKillCam(killer, msg.duration(), msg.info());
     }
+
+    public static void performKCRAP() {
+        Minecraft mc = Minecraft.getInstance();
+
+        if (mc.player == null) {
+            return;
+        }
+
+        LOGGER.debug("[KillCam] Requesting vanilla respawn");
+
+        mc.screen = null;
+        mc.player.respawn();
+    }
 }

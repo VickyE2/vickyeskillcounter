@@ -1,11 +1,10 @@
 package io.github.vickye2.kcounter.network;
 
-import net.minecraft.nbt.CompoundTag;
+import io.github.vickye2.kcounter.capabilitator.KillCounterStorage;
 
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 public class ServerStashes {
-    public static final ConcurrentMap<String, CompoundTag> STASH = new ConcurrentHashMap<>();
+    public static final ConcurrentMap<String, KillCounterStorage> POST_MORTAL_KCS = new ConcurrentHashMap<>();
 }

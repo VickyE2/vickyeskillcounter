@@ -324,7 +324,9 @@ public class KillCamScreen extends Screen {
         }
 
         finishSent = true;
-        closeButton.active = false;
+        if (closeButton != null) {
+            closeButton.active = false;
+        }
         PacketHandler.INSTANCE.sendToServer(
                 new KillCamFinishedPacket()
         );

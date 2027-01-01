@@ -223,7 +223,7 @@ public final class Team {
             return cap.orElseThrow(IllegalStateException::new).getTeam(player.getUUID());
         }
         else {
-            LOGGER.error("Level dosent have team capability...");
+            LOGGER.error("Level doesn't have team capability...");
         }
         return Optional.empty();
     }

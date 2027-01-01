@@ -148,7 +148,7 @@ public class HitboxEntity extends LivingEntity {
 
             // Allow a short interval for player replacement or loading.
             if (!this.level().isClientSide && ++ownerMissingTicks > 20) {
-                LOGGER.debug("[HitboxEntity] DISCARDED HITBOX ENTITY BELONGING TO {}", owner.getUUID());
+                LOGGER.debug("[HitboxEntity] DISCARDED HITBOX ENTITY");
                 discard();
             }
 

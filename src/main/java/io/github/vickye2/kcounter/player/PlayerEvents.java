@@ -44,11 +44,6 @@ public class PlayerEvents {
         // Save capability BEFORE cancelling the death event.
         saveKillCounter(sp);
 
-        TRACKER.finishLastProcessing(
-                sp.getUUID(),
-                DamageTicket.DamageState.APPLIED
-        );
-
         if (ev.getSource() instanceof DelegatedHitboxDamageSource delegated) {
             DamageTicket ticket = delegated.getTicket();
 
@@ -59,6 +54,11 @@ public class PlayerEvents {
                 );
             }
         }
+
+        TRACKER.finishLastProcessing(
+                sp.getUUID(),
+                DamageTicket.DamageState.APPLIED
+        );
 
         var info = DamageTracker.INSTANCE.getAndScheduleRemoveFor(sp.getUUID());
 
@@ -103,7 +103,7 @@ public class PlayerEvents {
 
                     String uuid = player.getUUID().toString();
 
-                    ServerStashes.STASH.put(uuid, nbt.copy());
+                    ServerStashes.POST_MORTAL_KCS.put(uuid, store);
 
                     player.getPersistentData().put(
                             "KDAT_CAPABILITY",

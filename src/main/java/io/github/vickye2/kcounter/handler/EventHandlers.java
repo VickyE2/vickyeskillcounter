@@ -221,8 +221,10 @@ public class EventHandlers {
     // Safe capability access by ServerPlayer
     @NotNull
     public static KillCounterStorage getStorageFor(ServerPlayer player) {
-        if (player == null) throw new IllegalArgumentException("Requested storage for a null player");
-        return player.getCapability(KillCounterProvider.KDAT_CAPABILITY).orElseThrow(IllegalStateException::new);
+        Objects.requireNonNull(player, "Requested storage for a null player");
+
+        return player.getCapability(KillCounterProvider.KDAT_CAPABILITY)
+                .orElseGet(() -> ServerStashes.POST_MORTAL_KCS.get(player.getUUID().toString()));
     }
 
     // Overload: get storage by UUID (returns null if player not online or capability missing)
@@ -377,14 +379,14 @@ public class EventHandlers {
     @SubscribeEvent
     public static void onPlayerClone(PlayerEvent.Clone event) {
         if (!event.isWasDeath()) return;
-        LOGGER.debug("STASH keys before remove: {} - {}", ServerStashes.STASH.keySet(), event.getOriginal().getUUID());
-        CompoundTag stash = ServerStashes.STASH.remove(event.getOriginal().getUUID().toString());
+        LOGGER.debug("STASH keys before remove: {} - {}", ServerStashes.POST_MORTAL_KCS.keySet(), event.getOriginal().getUUID());
+        KillCounterStorage stash = ServerStashes.POST_MORTAL_KCS.remove(event.getOriginal().getUUID().toString());
 
         if (stash != null) {
             LOGGER.debug("Restoring kill counter from STASH for {}", event.getOriginal().getName().getString());
 
             event.getEntity().getCapability(KillCounterProvider.KDAT_CAPABILITY).ifPresent(newStore -> {
-                newStore.loadNBT(stash);
+                newStore.updateFrom(stash);
                 LOGGER.debug("Restored kill counter from old player on death: {}", stash);
             });
         }

@@ -19,6 +19,18 @@ public class KillCounterStorage {
         return deaths;
     }
 
+    public void setKills(int kills) {
+        this.kills = kills;
+    }
+
+    public void setAssists(int assists) {
+        this.assists = assists;
+    }
+
+    public void setDeaths(int deaths) {
+        this.deaths = deaths;
+    }
+
     public void addKill() {
         kills++;
     }
@@ -49,5 +61,11 @@ public class KillCounterStorage {
         kills = 0;
         deaths = 0;
         assists = 0;
+    }
+
+    public void updateFrom(KillCounterStorage stash) {
+        this.kills = stash.kills;
+        this.deaths = stash.deaths;
+        this.assists = stash.assists;
     }
 }

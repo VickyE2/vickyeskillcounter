@@ -35,7 +35,7 @@ public class DamageTracker {
             .maximumSize(10_000) // safety cap
             .build();
 
-    private final Set<UUID> processedTicketsCache = new HashSet<>();
+    private final Map<UUID, Set<UUID>> processedTicketsCache = new HashMap<>();
     private final Set<UUID> scheduledRemovals = new HashSet<>();
 
     /**
@@ -231,7 +231,8 @@ public class DamageTracker {
     public void recordConfirmedDamage(DamageRecord record) {
         LOGGER.debug("Starting confirmation process form record {}", record.ticketId);
         // One ticket can only update profiles once.
-        if (!processedTicketsCache.add(record.ticketId())) {
+        if (!processedTicketsCache.getOrDefault(record.victim, new HashSet<>())
+                .add(record.ticketId())) {
             LOGGER.debug("Ticket of similar id [{}] has already been inserted", record.ticketId);
             return;
         }
