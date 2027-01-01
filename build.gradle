@@ -17,6 +17,7 @@ plugins {
 }
 
 apply plugin: 'org.spongepowered.mixin'
+jarJar.enable()
 
 def modrinthToken = System.getenv("MODRINTH_TOKEN")
 
@@ -167,6 +168,9 @@ mixin {
 dependencies {
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+
+    implementation minecraftLibrary('com.github.ben-manes.caffeine:caffeine:3.1.8')
+    jarJar(group: 'com.github.ben-manes.caffeine', name: 'caffeine', version: '[3.1.8,4.0)')
 }
 
 // This block of code expands all declared replace properties in the specified resource targets.
@@ -189,6 +193,7 @@ tasks.named('processResources', ProcessResources).configure {
 
 // Example for how to get properties into the manifest for reading at runtime.
 tasks.named('jar', Jar).configure {
+    archiveClassifier.set('')
     manifest {
         attributes(["Specification-Title"     : mod_id,
                     "Specification-Vendor"    : mod_authors,

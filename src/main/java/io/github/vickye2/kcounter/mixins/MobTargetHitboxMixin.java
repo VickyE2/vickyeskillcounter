@@ -1,6 +1,8 @@
 package io.github.vickye2.kcounter.mixins;
 
+import io.github.vickye2.kcounter.KillCounterConfig;
 import io.github.vickye2.kcounter.player.HitboxEntity;
+import io.github.vickye2.kcounter.player.HitboxManager;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
@@ -12,6 +14,8 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -21,29 +25,26 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import java.util.List;
-import java.util.Optional;
+import java.util.*;
 
 import static net.minecraft.util.Mth.clamp;
 
 @Mixin(Mob.class)
 public abstract class MobTargetHitboxMixin {
 
+    private static final Logger LOGGER = LogManager.getLogger();
+
     @Shadow
     public abstract void setTarget(@Nullable LivingEntity living);
 
-    @Shadow public abstract @Nullable LivingEntity getTarget();
-
     @Shadow @javax.annotation.Nullable private LivingEntity target;
-
-    @Shadow @Final public GoalSelector targetSelector;
 
     @Inject(method = "baseTick", at = @At("HEAD"))
     private void onMobTick(CallbackInfo ci) {
         Mob me = (Mob) (Object) this;
-        if (!(this.target instanceof HitboxEntity)) {
+        if (!(this.target instanceof HitboxEntity hitbox)) {
             Mob mob = (Mob) (Object) this;
-            LivingEntity current = mob.getTarget();
+            LivingEntity current = this.target;
             if (!(current instanceof Player targetPlayer)) return;
 
             // Only try to swap when player is targetable by normal AI (LOS, distance, etc.)
@@ -58,8 +59,13 @@ public abstract class MobTargetHitboxMixin {
 
             HitboxEntity best = vickyeskillcounter$findBestHitboxOnRay(mob.level(), targetPlayer, mob);
             if (best != null) {
-                System.out.println("TARGETED: [ " + best.getRegion() + " ]");
+                LOGGER.debug("TARGETED: [ {} ]", best.getRegion());
                 this.setTarget(best);
+            }
+        }
+        else {
+            if (hitbox.getOwner() != null && hitbox.getOwner().isDeadOrDying()) {
+                this.target = null;
             }
         }
 
@@ -73,100 +79,87 @@ public abstract class MobTargetHitboxMixin {
 
 
     @Unique
+    private static final Set<HitboxEntity.Region> HEAD_GROUP = EnumSet.of(
+            HitboxEntity.Region.HEAD
+    );
+
+    @Unique
+    private static final Set<HitboxEntity.Region> LEG_GROUP = EnumSet.of(
+            HitboxEntity.Region.LEG_LEFT,
+            HitboxEntity.Region.LEG_RIGHT
+    );
+
+    @Unique
+    private static final Set<HitboxEntity.Region> TORSO_ARM_GROUP = EnumSet.of(
+            HitboxEntity.Region.TORSO,
+            HitboxEntity.Region.ARM_LEFT,
+            HitboxEntity.Region.ARM_RIGHT
+    );
+
+    @Unique
     private HitboxEntity vickyeskillcounter$findBestHitboxOnRay(
             Level level,
             Player player,
             Mob mob
     ) {
-        double searchRadius = Math.max(2.0, mob.getBbWidth() + 1.0);
-
-        AABB searchBox = player.getBoundingBox()
-                .inflate(mob.getAttributeValue(Attributes.FOLLOW_RANGE))
-                .inflate(searchRadius);
-
-        List<HitboxEntity> candidates = level.getEntitiesOfClass(
-                HitboxEntity.class,
-                searchBox,
-                h -> h.getOwner() != null
-                        && h.getOwner().getUUID().equals(player.getUUID())
-        );
-
+        List<HitboxEntity> candidates = HitboxManager.getHitboxesFor(player.getUUID());
         if (candidates.isEmpty()) return null;
 
         // --------------------------------------------------
-        // 1. Determine preferred regions using relative height
+        // 1. Determine preferred group using relative height
         // --------------------------------------------------
-
         double mobHeight = mob.getBbHeight();
         double playerHeight = player.getBbHeight();
-
-        // Tolerance prevents tiny height differences from changing targeting.
         double tolerance = 0.20;
 
-        List<HitboxEntity.Region> preferredRegions;
+        Set<HitboxEntity.Region> preferredGroup;
 
         if (mobHeight > playerHeight + tolerance) {
-            // Taller mobs prefer the head.
-            preferredRegions = List.of(
-                    HitboxEntity.Region.HEAD
-            );
-
+            preferredGroup = HEAD_GROUP;
         } else if (mobHeight < playerHeight - tolerance) {
-            // Shorter mobs prefer the legs.
-            preferredRegions = List.of(
-                    HitboxEntity.Region.LEG_LEFT,
-                    HitboxEntity.Region.LEG_RIGHT
-            );
-
+            preferredGroup = LEG_GROUP;
         } else {
-            // Equal-height mobs prefer torso and arms.
-            preferredRegions = List.of(
-                    HitboxEntity.Region.TORSO,
-                    HitboxEntity.Region.ARM_LEFT,
-                    HitboxEntity.Region.ARM_RIGHT
-            );
+            preferredGroup = TORSO_ARM_GROUP;
         }
 
         // --------------------------------------------------
-        // 2. Find ray-intersecting candidates
+        // 2. Filter to the preferred group
         // --------------------------------------------------
-
-        HitboxEntity best = null;
-        double bestScore = -Double.MAX_VALUE;
-
+        List<HitboxEntity> groupCandidates = new ArrayList<>();
         for (HitboxEntity h : candidates) {
-
-            if (!preferredRegions.contains(h.getRegion())) continue;
-
-            // --------------------------------------------------
-            // 3. Region preference
-            // --------------------------------------------------
-
-            int regionPriority = preferredRegions.indexOf(h.getRegion());
-
-            // Preferred regions receive higher scores.
-            // Other regions remain valid fallback targets.
-            double regionScore;
-
-            if (regionPriority >= 0) {
-                regionScore = 1.0 - (regionPriority * 0.15);
-            } else {
-                regionScore = 0.25;
-            }
-
-            // --------------------------------------------------
-            // 6. Final score
-            // --------------------------------------------------
-
-            double score = regionScore;
-
-            if (score > bestScore) {
-                bestScore = score;
-                best = h;
+            if (preferredGroup.contains(h.getRegion())) {
+                groupCandidates.add(h);
             }
         }
 
-        return best;
-    }
+        if (groupCandidates.isEmpty()) return null;
+        if (groupCandidates.size() == 1) return groupCandidates.get(0);
 
+        // --------------------------------------------------
+        // 3. Weighted selection using enum ordinal -> [0, 1]
+        // --------------------------------------------------
+        double totalWeight = 0.0;
+        for (HitboxEntity h : groupCandidates) {
+            double weight = Math.max(0.0, Math.min(1.0, KillCounterConfig.mobHitboxTargetPreference.get(h.getRegion().ordinal())));
+            totalWeight += weight;
+        }
+
+        // Fallback if all weights in the group are 0
+        if (totalWeight <= 0.0) {
+            return groupCandidates.get(level.random.nextInt(groupCandidates.size()));
+        }
+
+        double roll = level.random.nextDouble() * totalWeight;
+        double cumulative = 0.0;
+
+        for (HitboxEntity h : groupCandidates) {
+            double weight = Math.max(0.0, Math.min(1.0, KillCounterConfig.mobHitboxTargetPreference.get(h.getRegion().ordinal())));
+            cumulative += weight;
+            if (roll <= cumulative) {
+                return h;
+            }
+        }
+
+        return groupCandidates.get(groupCandidates.size() - 1);
+    }
 }

@@ -29,6 +29,8 @@ public class HitboxDebugRenderer extends EntityRenderer<HitboxEntity> {
     @Override
     public void render(HitboxEntity e, float yaw, float partialTicks, @NotNull PoseStack poseStack, MultiBufferSource buf, int light) {
         if (e.getRegion() == null) return;
+        if (true) return;
+
         // interpolated entity position
         double entX = Mth.lerp(partialTicks, e.xOld, e.getX());
         double entY = Mth.lerp(partialTicks, e.yOld, e.getY());

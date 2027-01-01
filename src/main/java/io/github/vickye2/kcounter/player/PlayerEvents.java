@@ -1,14 +1,15 @@
 package io.github.vickye2.kcounter.player;
 
 import io.github.vickye2.kcounter.KillCounter;
+import io.github.vickye2.kcounter.capabilitator.KillCounterProvider;
+import io.github.vickye2.kcounter.damage.DamageTicket;
+import io.github.vickye2.kcounter.damage.DamageTracker;
 import io.github.vickye2.kcounter.handler.KillCamServer;
 import io.github.vickye2.kcounter.network.PacketHandler;
-import io.github.vickye2.kcounter.network.packets.AddKillBannerPacket;
+import io.github.vickye2.kcounter.network.ServerStashes;
 import io.github.vickye2.kcounter.network.packets.KillCamPacket;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.entity.EntityDimensions;
-import net.minecraft.world.entity.EntityEvent;
-import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
@@ -19,8 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static io.github.vickye2.kcounter.KillCounterConfig.ticksForKillCamExpire;
-import static io.github.vickye2.kcounter.data.Entities.HITBOX;
-import static io.github.vickye2.kcounter.player.HitboxRegistry.*;
+import static io.github.vickye2.kcounter.damage.DamageRouter.TRACKER;
 
 @Mod.EventBusSubscriber(modid = KillCounter.MODID, bus = Mod.EventBusSubscriber.Bus.FORGE)
 public class PlayerEvents {
@@ -31,65 +31,90 @@ public class PlayerEvents {
     public static void onPlayerJoin(PlayerEvent.PlayerLoggedInEvent ev) {
         if (!(ev.getEntity() instanceof ServerPlayer sp)) return;
         attachHitboxes(sp);
+        KillCamServer.initiatePlayer(sp.getUUID());
     }
 
-    @SubscribeEvent
-    public static void onPlayerRespawn(PlayerEvent.Clone ev) {
-        if (!(ev.getEntity() instanceof ServerPlayer sp)) return;
-        attachHitboxes(sp);
-    }
-
-    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    @SubscribeEvent(
+            priority = EventPriority.LOWEST,
+            receiveCanceled = true
+    )
     public static void onPlayerDies(LivingDeathEvent ev) {
         if (!(ev.getEntity() instanceof ServerPlayer sp)) return;
-        var info = getAndRemoveFor(sp.getUUID());
-        var encounters = getEncountersAndRemoveFor(sp.getUUID());
+
+        // Save capability BEFORE cancelling the death event.
+        saveKillCounter(sp);
+
+        TRACKER.finishLastProcessing(
+                sp.getUUID(),
+                DamageTicket.DamageState.APPLIED
+        );
+
+        if (ev.getSource() instanceof DelegatedHitboxDamageSource delegated) {
+            DamageTicket ticket = delegated.getTicket();
+
+            if (ticket != null) {
+                DamageTracker.INSTANCE.finish(
+                        ticket,
+                        DamageTicket.DamageState.LETHAL
+                );
+            }
+        }
+
+        var info = DamageTracker.INSTANCE.getAndScheduleRemoveFor(sp.getUUID());
+
         ev.setCanceled(true);
+
+        KillCamServer.startKillCam(sp);
         PacketHandler.INSTANCE.send(
-                PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> sp),
-                new KillCamPacket(sp.getUUID(),
-                        ev.getSource().getEntity() != null ?
-                                ev.getSource().getEntity().getId() : -555,
+                PacketDistributor.PLAYER.with(() -> sp),
+                new KillCamPacket(
+                        sp.getUUID(),
+                        ev.getSource().getEntity() != null
+                                ? ev.getSource().getEntity().getId()
+                                : ev.getSource().getDirectEntity() != null
+                                    ? ev.getSource().getDirectEntity().getId()
+                                    : -555,
                         ticksForKillCamExpire,
-                        info, encounters
+                        info
                 )
         );
-        KillCamServer.blockRespawn(sp);
     }
 
     @SubscribeEvent
-    public void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
-        if (!KillCamServer.isRespawnBlocked(event.getEntity().getUUID())) {
-            event.setCanceled(true);
-        }
-    }
-
-    @SubscribeEvent
-    public static void onServerTick(TickEvent.ServerTickEvent event) {
-        if (event.phase == TickEvent.Phase.START) {
-            HitboxRegistry.resetTick();
-        }
+    public static void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        if (!(event.getEntity() instanceof ServerPlayer sp)) return;
+        // if (!KillCamServer.isRespawnBlocked(event.getEntity().getUUID())) {
+        //     event.setCanceled(true);
+        //     return;
+        // }
+        attachHitboxes(sp);
+        KillCamServer.initiatePlayer(sp.getUUID());
     }
 
     public static void attachHitboxes(ServerPlayer player) {
         LOGGER.info("Attaching hitboxes to player {}", player.getName());
-        createHitbox(player, HitboxEntity.Region.HEAD, 0.45f, 0.45f);
-        createHitbox(player, HitboxEntity.Region.TORSO, 0.45f, 0.68f);
-        createHitbox(player, HitboxEntity.Region.ARM_LEFT, 0.22f, 0.65f);
-        createHitbox(player, HitboxEntity.Region.ARM_RIGHT, 0.22f, 0.65f);
-        createHitbox(player, HitboxEntity.Region.LEG_LEFT, 0.22f, 0.8f);
-        createHitbox(player, HitboxEntity.Region.LEG_RIGHT, 0.22f, 0.8f);
+        HitboxManager.ensureAttached(player);
     }
 
-    private static void createHitbox(ServerPlayer player, HitboxEntity.Region region, float width, float height) {
-        HitboxEntity hit = HITBOX.get().create(player.level());
-        if (hit == null) {
-            LOGGER.error("HITBOX.create returned null!");
-            return;
-        }
-        player.level().addFreshEntity(hit);
-        hit.init(player, region, width, height);
-        hit.setPos(player.getX(), player.getY(), player.getZ());
-        LOGGER.info("Adding hitbox at {},{},{} for {}", hit.getX(), hit.getY(), hit.getZ(), player.getName().getString());
+    private static void saveKillCounter(ServerPlayer player) {
+        player.getCapability(KillCounterProvider.KDAT_CAPABILITY)
+                .ifPresent(store -> {
+                    CompoundTag nbt = store.saveNBT();
+
+                    String uuid = player.getUUID().toString();
+
+                    ServerStashes.STASH.put(uuid, nbt.copy());
+
+                    player.getPersistentData().put(
+                            "KDAT_CAPABILITY",
+                            nbt.copy()
+                    );
+
+                    LOGGER.debug(
+                            "Saved kill counter for {} - {}",
+                            player.getName().getString(),
+                            nbt
+                    );
+                });
     }
 }

@@ -1,9 +1,11 @@
 package io.github.vickye2.kcounter.handler;
 
 import io.github.vickye2.kcounter.capabilitator.KillCounterProvider;
+import io.github.vickye2.kcounter.capabilitator.KillCounterStorage;
 import io.github.vickye2.kcounter.network.PacketHandler;
 import io.github.vickye2.kcounter.network.packets.SyncStatsPacket;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.server.ServerLifecycleHooks;
@@ -53,7 +55,7 @@ public class SyncUtils {
 
     // make a packet from a player's capability (pull kills/deaths/assists)
     private static SyncStatsPacket makePacketFromCapability(ServerPlayer player) {
-        var cap = player.getCapability(KillCounterProvider.KDAT_CAPABILITY).orElse(null);
+        var cap = player.getCapability(KillCounterProvider.KDAT_CAPABILITY).orElse(new KillCounterStorage());
         int k = cap != null ? cap.getKills() : 0;
         int d = cap != null ? cap.getDeaths() : 0;
         int a = cap != null ? cap.getAssists() : 0;
@@ -62,23 +64,29 @@ public class SyncUtils {
 
     // called when a player's stats change: rate-limit & broadcast
     public static void onStatsChanged(ServerPlayer player) {
-        long tick = ServerLifecycleHooks.getCurrentServer().getTickCount();
-        UUID id = player.getUUID();
-        Long last = lastSentTick.get(id);
-        if (last != null && tick - last < MIN_TICKS_BETWEEN_UPDATES) {
-            // skip to avoid spamming packets; optionally schedule a delayed send
-            return;
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null) {
+            long tick = server.getTickCount();
+            UUID id = player.getUUID();
+            Long last = lastSentTick.get(id);
+            if (last != null && tick - last < MIN_TICKS_BETWEEN_UPDATES) {
+                // skip to avoid spamming packets; optionally schedule a delayed send
+                return;
+            }
+            lastSentTick.put(id, tick);
+            syncPlayerStatsToAll(player);
+            // optionally sync to that player individually too (for HUD)
+            syncPlayerStatsToPlayer(player, player);
         }
-        lastSentTick.put(id, tick);
-        syncPlayerStatsToAll(player);
-        // optionally sync to that player individually too (for HUD)
-        syncPlayerStatsToPlayer(player, player);
     }
 
     // sync all online players to a newly-joined client (on login)
     public static void syncAllToPlayer(ServerPlayer joining) {
-        for (ServerPlayer p : ServerLifecycleHooks.getCurrentServer().getPlayerList().getPlayers()) {
-            PacketHandler.INSTANCE.send(PacketDistributor.PLAYER.with(() -> joining), makePacketFromCapability(p));
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                PacketHandler.INSTANCE.send(PacketDistributor.PLAYER.with(() -> joining), makePacketFromCapability(p));
+            }
         }
     }
 

@@ -13,11 +13,13 @@ import io.github.vickye2.kcounter.network.packets.SyncConfigsPacket;
 import io.github.vickye2.kcounter.network.packets.SyncTeamPacket;
 import net.minecraft.client.Minecraft;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.TextColor;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.world.entity.Entity;
@@ -28,15 +30,15 @@ import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
 import net.minecraftforge.client.event.ClientChatReceivedEvent;
 import net.minecraftforge.event.AttachCapabilitiesEvent;
-import net.minecraftforge.event.entity.EntityAttributeCreationEvent;
-import net.minecraftforge.event.entity.EntityEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.server.ServerLifecycleHooks;
+import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -66,8 +68,12 @@ public class EventHandlers {
         var victim = event.getEntity();
         if (victim == null) return;
 
-        var causer = event.getSource().getEntity();
-        if (!(causer instanceof LivingEntity attackerEntity)) return;
+        Entity sourceEntity = event.getSource().getEntity();
+        if (sourceEntity == null) {
+            sourceEntity = event.getSource().getDirectEntity();
+        }
+        // Assistants must be players, not mobs or projectiles.
+        if (!(sourceEntity instanceof ServerPlayer attacker)) return;
 
         // Build allowed victim types from config (deduplicated)
         Set<Class<? extends LivingEntity>> allowedVictimTypes = buildAllowedTypes();
@@ -81,77 +87,122 @@ public class EventHandlers {
 
         // Record damage snapshot for assist tracking
         UUID victimId = victim.getUUID();
-        UUID attackerId = attackerEntity.getUUID();
-        boolean attackerIsPlayer = attackerEntity instanceof Player;
+        UUID attackerId = attacker.getUUID();
+
+        if (attacker.getUUID().equals(victim.getUUID())) return;
 
         // Note: AssistTracker should record by victim (so you can lookup assists for a victim on death)
-        AssistTracker.addAssist(victimId, attackerId, event.getAmount(), attackerIsPlayer);
+        AssistTracker.addAssist(victimId, attackerId, event.getAmount(), true);
     }
 
     // ----- DEATH HANDLING: kills, deaths, assists -----
-    @SubscribeEvent
+    @SubscribeEvent(
+            priority = EventPriority.NORMAL,
+            receiveCanceled = true
+    )
     public static void onDeathEntity(final LivingDeathEvent event) {
-        // server-side only
         if (event.getEntity().level().isClientSide) return;
 
         LivingEntity victim = event.getEntity();
-        if (victim == null) return;
 
-        var rawKiller = event.getSource().getEntity();
+        // Determine the actual living attacker.
+        Entity sourceEntity = event.getSource().getEntity();
+        Entity directEntity = event.getSource().getDirectEntity();
 
-        // build allowed victim types once
-        Set<Class<? extends LivingEntity>> allowedVictimTypes = buildAllowedTypes();
-        if (!(victim instanceof Player) && allowedVictimTypes.stream().noneMatch(cls -> cls.isInstance(victim))) {
-            AssistTracker.clearVictim(victim.getUUID());
+        LivingEntity killer = sourceEntity instanceof LivingEntity living
+                ? living
+                : directEntity instanceof LivingEntity living
+                  ? living
+                  : null;
+
+        // Don't attribute self-inflicted damage as a separate kill.
+        if (killer == victim) {
+            killer = null;
+        }
+
+        UUID killerUUID = killer != null ? killer.getUUID() : null;
+        UUID victimUUID = victim.getUUID();
+
+        // Validate victim type.
+        Set<Class<? extends LivingEntity>> allowedVictimTypes =
+                buildAllowedTypes();
+
+        if (!(victim instanceof Player) &&
+                allowedVictimTypes.stream().noneMatch(cls -> cls.isInstance(victim))) {
+            AssistTracker.clearVictim(victimUUID);
             LOGGER.debug("This victim type is not allowed [DEATH]");
             return;
         }
 
-        UUID killerUUID = (rawKiller instanceof LivingEntity ka) ? ka.getUUID() : null;
+        /*
+         * Build a clean list:
+         * - Never include the victim.
+         * - Never include the final killer.
+         * - Remove duplicates.
+         *
+         * The damage handler now records only ServerPlayer attackers.
+         */
+        List<UUID> assistants = AssistTracker.getAssistsOn(victimUUID)
+                .stream()
+                .filter(Objects::nonNull)
+                .filter(id -> !id.equals(victimUUID))
+                .filter(id -> !Objects.equals(id, killerUUID))
+                .distinct()
+                .toList();
 
-        Set<UUID> assistants = AssistTracker.getAssistsOn(victim.getUUID());
-        for (UUID aid : assistants) {
-            // don't credit the killer as an assist
-            if (killerUUID != null && killerUUID.equals(aid)) continue;
+        // Award assists.
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
 
-            KillCounterStorage assistStorage = getStorageFor(aid);
-            if (assistStorage != null) {
+        if (server != null) {
+            for (UUID aid : assistants) {
+                ServerPlayer assistant =
+                        server.getPlayerList().getPlayer(aid);
+
+                if (assistant == null) continue;
+
+                KillCounterStorage assistStorage = getStorageFor(assistant);
                 assistStorage.addAssist();
-                ServerPlayer p = ServerLifecycleHooks.getCurrentServer().getPlayerList().getPlayer(aid);
-                if (p != null) SyncUtils.syncPlayerStatsToAll(p);
+                SyncUtils.syncPlayerStatsToAll(assistant);
             }
         }
 
-        if (rawKiller instanceof ServerPlayer killerPlayer) {
+        // Award player kills.
+        if (killer instanceof ServerPlayer killerPlayer) {
             KillCounterStorage killerStorage = getStorageFor(killerPlayer);
             killerStorage.addKill();
-            LOGGER.debug("Added kill to entity {}", killerPlayer.getScoreboardName());
-            // sync networking / broadcast handled elsewhere (call sync/broadcast helper)
+
+            LOGGER.debug(
+                    "Added kill to player {}",
+                    killerPlayer.getScoreboardName()
+            );
+
             SyncUtils.onStatsChanged(killerPlayer);
         }
+
+        // Award player deaths.
         if (victim instanceof ServerPlayer victimPlayer) {
             KillCounterStorage victimStorage = getStorageFor(victimPlayer);
             victimStorage.addDeath();
-            LOGGER.debug("Added death to entity {}, {}", victimPlayer.getScoreboardName(), victimStorage.getDeaths());
+
+            LOGGER.debug(
+                    "Added death to player {}, {}",
+                    victimPlayer.getScoreboardName(),
+                    victimStorage.getDeaths()
+            );
+
             if (KillCounterConfig.resetOnDeath) {
                 victimStorage.resetAll();
-                LOGGER.debug("Reset-ing stats");
             }
+
             SyncUtils.onStatsChanged(victimPlayer);
         }
 
-        if (rawKiller instanceof LivingEntity killer) {
-            maybeBroadcastKill(
-                    killer,
-                    victim, assistants.stream().toList());
-        }
-        else if (event.getSource().getDirectEntity() instanceof LivingEntity killer) {
-            maybeBroadcastKill(
-                    killer,
-                    victim, assistants.stream().toList());
+        // Broadcast using the resolved killer and filtered assistants.
+        if (killer != null) {
+            maybeBroadcastKill(killer, victim, assistants);
         }
 
-        AssistTracker.clearVictim(victim.getUUID());
+        AssistTracker.clearVictim(victimUUID);
     }
 
     // Build the set of allowed victim classes (deduplicated)
@@ -168,17 +219,47 @@ public class EventHandlers {
     }
 
     // Safe capability access by ServerPlayer
+    @NotNull
     public static KillCounterStorage getStorageFor(ServerPlayer player) {
-        if (player == null) return null;
+        if (player == null) throw new IllegalArgumentException("Requested storage for a null player");
         return player.getCapability(KillCounterProvider.KDAT_CAPABILITY).orElseThrow(IllegalStateException::new);
     }
 
     // Overload: get storage by UUID (returns null if player not online or capability missing)
     public static KillCounterStorage getStorageFor(UUID playerId) {
         if (playerId == null) return null;
-        ServerPlayer p = ServerLifecycleHooks.getCurrentServer().getPlayerList().getPlayer(playerId);
-        if (p == null) return null;
-        return getStorageFor(p);
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null) {
+            ServerPlayer p = server.getPlayerList().getPlayer(playerId);
+            if (p == null) return null;
+            return getStorageFor(p);
+        }
+        return null;
+    }
+
+    private static AddKillBannerPacket createKillBanner(
+            LivingEntity killer,
+            LivingEntity victim,
+            List<UUID> assists
+    ) {
+        boolean victimIsMob = !(victim instanceof Player);
+        boolean killerIsMob = !(killer instanceof Player);
+
+        String entityName = killer instanceof Mob mob
+                ? mob.getName().getString()
+                : victim instanceof Mob mob
+                  ? mob.getName().getString()
+                  : "???";
+
+        return new AddKillBannerPacket(
+                victim.getId(),
+                killer.getId(),
+                killer.getMainHandItem(),
+                assists,
+                victimIsMob,
+                killerIsMob,
+                entityName
+        );
     }
 
     // Broadcast helper (example, respects config)
@@ -187,61 +268,35 @@ public class EventHandlers {
             case ALL -> {
                 PacketHandler.INSTANCE.send(
                         PacketDistributor.ALL.noArg(),
-                        new AddKillBannerPacket(
-                                victim.getUUID(),
-                                killer.getUUID(),
-                                killer.getMainHandItem(),
-                                assists,
-                                !(victim instanceof Player),
-                                !(killer instanceof Player),
-                                killer instanceof Mob mob ? mob.getName().getString() :
-                                        victim instanceof Mob mob2 ? mob2.getName().getString() :
-                                                "???"
-                        )
+                        createKillBanner(killer, victim, assists)
                 );
             }
             case SELF -> {
                 if (killer instanceof ServerPlayer sp) {
                     PacketHandler.INSTANCE.send(
                             PacketDistributor.PLAYER.with(() -> sp),
-                            new AddKillBannerPacket(
-                                    victim.getUUID(),
-                                    killer.getUUID(),
-                                    killer.getMainHandItem(),
-                                    assists,
-                                    !(victim instanceof Player),
-                                    false,
-                                    victim instanceof Mob mob2 ? mob2.getName().getString() :
-                                                    "???"
-                            )
+                            createKillBanner(killer, victim, assists)
                     );
                 }
             }
             case INVOLVED -> {
                 List<Connection> spL = new ArrayList<>();
-                if (killer instanceof ServerPlayer sp && sp.connection != null)
+                if (killer instanceof ServerPlayer sp)
                     spL.add(sp.connection.connection);
-                if (victim instanceof ServerPlayer sp && sp.connection != null)
+                if (victim instanceof ServerPlayer sp)
                     spL.add(sp.connection.connection);
                 assists.forEach(uuid -> {
-                    var playerPossible =
-                            ServerLifecycleHooks.getCurrentServer().getPlayerList().getPlayer(uuid);
-                    if (playerPossible != null && playerPossible.connection != null)
-                        spL.add(playerPossible.connection.connection);
+                    MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+                    if (server != null) {
+                        var playerPossible =
+                                server.getPlayerList().getPlayer(uuid);
+                        if (playerPossible != null)
+                            spL.add(playerPossible.connection.connection);
+                    }
                 });
                 PacketHandler.INSTANCE.send(
                         PacketDistributor.NMLIST.with(() -> spL),
-                        new AddKillBannerPacket(
-                                victim.getUUID(),
-                                killer.getUUID(),
-                                killer.getMainHandItem(),
-                                assists,
-                                !(victim instanceof Player),
-                                !(killer instanceof Player),
-                                killer instanceof Mob mob ? mob.getName().getString() :
-                                        victim instanceof Mob mob2 ? mob2.getName().getString() :
-                                                "???"
-                        )
+                        createKillBanner(killer, victim, assists)
                 );
             }
             case NONE -> {}
@@ -312,17 +367,6 @@ public class EventHandlers {
     }
 
     @SubscribeEvent
-    public static void onPlayerDeath(LivingDeathEvent event) {
-        if (!(event.getEntity() instanceof Player player)) return;
-        player.getCapability(KillCounterProvider.KDAT_CAPABILITY).ifPresent(store -> {
-            CompoundTag nbt = store.saveNBT();
-            ServerStashes.STASH.put(player.getUUID().toString(), nbt);
-            player.getPersistentData().put("KDAT_CAPABILITY", nbt);
-            LOGGER.debug("Saved kill counter in STASH for {} - {}", player.getName().getString(), nbt);
-        });
-    }
-
-    @SubscribeEvent
     public static void onAttachCapabilitiesPlayer(AttachCapabilitiesEvent<Entity> event) {
         if (!(event.getObject() instanceof Player player)) return;
         if (player.level().isClientSide()) return;
@@ -332,9 +376,9 @@ public class EventHandlers {
 
     @SubscribeEvent
     public static void onPlayerClone(PlayerEvent.Clone event) {
+        if (!event.isWasDeath()) return;
         LOGGER.debug("STASH keys before remove: {} - {}", ServerStashes.STASH.keySet(), event.getOriginal().getUUID());
         CompoundTag stash = ServerStashes.STASH.remove(event.getOriginal().getUUID().toString());
-        var pres_dt = event.getOriginal().getPersistentData().getCompound("KDAT_CAPABILITY");
 
         if (stash != null) {
             LOGGER.debug("Restoring kill counter from STASH for {}", event.getOriginal().getName().getString());
@@ -344,13 +388,26 @@ public class EventHandlers {
                 LOGGER.debug("Restored kill counter from old player on death: {}", stash);
             });
         }
-        else if (pres_dt != null) {
-            LOGGER.debug("Restoring kill counter from PERSISTENT for {}", event.getOriginal().getName().getString());
+        else if (event.getOriginal().getPersistentData().contains(
+                "KDAT_CAPABILITY",
+                Tag.TAG_COMPOUND
+        )) {
 
-            event.getEntity().getCapability(KillCounterProvider.KDAT_CAPABILITY).ifPresent(newStore -> {
-                newStore.loadNBT(pres_dt);
-                LOGGER.debug("Restored kill counter from old player persistent death: {}", pres_dt);
-            });
+            CompoundTag presDt = event.getOriginal().getPersistentData().getCompound("KDAT_CAPABILITY");
+
+            event.getEntity()
+                    .getCapability(KillCounterProvider.KDAT_CAPABILITY)
+                    .ifPresent(store -> {
+                        store.loadNBT(presDt);
+                        LOGGER.debug("Restored kill counter from PERSISTENT: {}", presDt);
+                    });
+
+        }
+        else {
+            LOGGER.warn(
+                    "No saved kill counter data found for {}",
+                    event.getOriginal().getUUID()
+            );
         }
     }
 }

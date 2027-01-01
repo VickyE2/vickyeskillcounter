@@ -3,6 +3,7 @@ package io.github.vickye2.kcounter;
 import io.github.vickye2.kcounter.network.PacketHandler;
 import io.github.vickye2.kcounter.network.packets.SyncConfigsPacket;
 import io.github.vickye2.kcounter.player.HitboxEntity;
+import net.minecraft.server.MinecraftServer;
 import net.minecraftforge.common.ForgeConfigSpec;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.config.ModConfig;
@@ -129,7 +130,9 @@ public class KillCounterConfig {
             cfgEnableKillCounter = builder
                     .comment("Enable the kill counter system on this server.")
                     .define("enableKillCounter", true);
+            builder.pop();
 
+            builder.push("Kill-Counter");
             cfgModifyTabList = builder
                     .comment("Whether server should override the tab list rendering (sort by K/D/A, etc).")
                     .define("modifyTabList", true);
@@ -141,22 +144,6 @@ public class KillCounterConfig {
             cfgPersistAcrossSessions = builder
                     .comment("Persist player counters across sessions (stores in world folder).")
                     .define("persistAcrossSessions", false);
-
-            cfgAllowFriendlyFire = builder
-                    .comment("Weather teams can harm each other.")
-                    .define("allowFriendlyFire", false);
-
-            cfgWaitForUserIntervention = builder
-                    .comment("Weather or not to auto respawn the player")
-                    .define("waitForUserIntervention", true);
-
-            cfgTicksForAssistExpire = builder
-                    .comment("Ticks until an assist on the same target expires.")
-                    .defineInRange("ticksForAssistExpire", 120, 1, Integer.MAX_VALUE);
-
-            cfgTicksForKillCamExpire = builder
-                    .comment("Ticks until the kill cam can be skipped or automatically respawns.")
-                    .defineInRange("ticksForKillCamExpire", 120, 1, Integer.MAX_VALUE);
 
             cfgBroadcastKills = builder
                     .comment("How kills should be broadcast to players.")
@@ -177,23 +164,43 @@ public class KillCounterConfig {
                                     return false;
                                 }
                             });
+            builder.pop();
 
+            builder.push("Teams");
+            cfgAllowFriendlyFire = builder
+                    .comment("Weather teams can harm each other.")
+                    .define("allowFriendlyFire", false);
+            builder.pop();
+
+            builder.push("Misc");
+            cfgWaitForUserIntervention = builder
+                    .comment("Weather or not to auto respawn the player")
+                    .define("waitForUserIntervention", true);
+
+            cfgTicksForAssistExpire = builder
+                    .comment("Ticks until an assist on the same target expires.")
+                    .defineInRange("ticksForAssistExpire", 120, 1, Integer.MAX_VALUE);
+            builder.pop();
+
+            builder.push("Hitboxes");
             cfgHitboxDamageMultipliers = builder
                     .comment("The damage multipliers for each hitbox's ordinal excluding NONE")
-                    .comment(Arrays.stream(HitboxEntity.Region.values()).filter(it -> !it.equals(HitboxEntity.Region.NONE))
+                    .comment(Arrays.stream(HitboxEntity.Region.values()).filter(it -> !it.equals(HitboxEntity.Region.IMAGINARY))
                             .map(Enum::name).collect(Collectors.joining(", ")))
                     .defineList("hitboxDamageMultipliers",
                             Arrays.asList(1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f),
                             obj -> obj instanceof Double || obj instanceof Float);
 
             cfgMobHitboxTargetPreference = builder
-                    .comment("The mob hitbox target preference for each hitbox's ordinal excluding NONE (for a 0.0 - 0.1 scale)")
-                    .comment(Arrays.stream(HitboxEntity.Region.values()).filter(it -> !it.equals(HitboxEntity.Region.NONE))
+                    .comment("The mob hitbox target preference for each hitbox's ordinal excluding IMAGINARY (for a 0.0 - 1.0 scale)")
+                    .comment(Arrays.stream(HitboxEntity.Region.values()).filter(it -> !it.equals(HitboxEntity.Region.IMAGINARY))
                             .map(Enum::name).collect(Collectors.joining(", ")))
                     .defineList("mobHitboxTargetPreference",
                             Arrays.asList(0.3f, 0.7f, 0.5f, 0.5f, 0.3f, 0.3f),
                             obj -> obj instanceof Double || obj instanceof Float);
+            builder.pop();
 
+            builder.push("Kill-Camera");
             cfgSpectateLineUpOnKillCam = builder
                     .comment("The spectate line up on death.")
                     .comment(Arrays.stream(KillCamSpectateLineUp.values()).map(Enum::name).collect(Collectors.joining(", ")))
@@ -207,6 +214,9 @@ public class KillCounterConfig {
                     .comment("Ticks until the kill cam dimming ends and moves to the \"to spectate\" target.")
                     .defineInRange("dimTimeTicks", 120, 1, Integer.MAX_VALUE);
 
+            cfgTicksForKillCamExpire = builder
+                    .comment("Ticks until the kill cam can be skipped or automatically respawns.")
+                    .defineInRange("ticksForKillCamExpire", 40, 1, Integer.MAX_VALUE);
             builder.pop();
         }
     }
@@ -421,11 +431,18 @@ public class KillCounterConfig {
         if (types.isEmpty()) types = List.of(ServerConfig.KillCountType.PLAYERS);
         killCountTypes = Collections.unmodifiableList(types);
 
-        ServerLifecycleHooks.getCurrentServer().getPlayerList().getPlayers().forEach(sp ->
-            PacketHandler.INSTANCE.send(PacketDistributor.PLAYER.with(() -> sp),
-                    new SyncConfigsPacket(waitForUserIntervention, dimBeforeSwitchingCamera,
-                            dimTimeTicks, spectateLineUpOnKillCam))
-        );
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null) {
+            SyncConfigsPacket packet = new SyncConfigsPacket(
+                    waitForUserIntervention,
+                    dimBeforeSwitchingCamera,
+                    dimTimeTicks,
+                    spectateLineUpOnKillCam
+            );
+            server.getPlayerList().getPlayers().forEach(sp ->
+                    PacketHandler.INSTANCE.send(PacketDistributor.PLAYER.with(() -> sp), packet)
+            );
+        }
     }
 
     private static List<Double> read3Doubles(List<? extends Double> rawList, List<Double> fallback) {

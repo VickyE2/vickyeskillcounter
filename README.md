@@ -17,3 +17,11 @@ Just like in the name it is a mod that adds a configurable kill counter to the p
 - Improved the team system commands (/kc_team) and made it much more user-friendly. (a gui is being planned for the next update)
 - Added more team icons and fixed team icon listing in chat
 - Added team roles, settings, overrides and many other improvements to the team system.
+
+# VERSION - 3.0.0-TOKI
+#### Major Bug Fixes
+- Replaced legacy HitboxRegistry with a robust DamageTracker, DamageRouter, and DamagePolicy pipeline using Caffeine caching and deterministic UUID ticket generation.
+- Enhanced MobTargetHitboxMixin and HitboxManager to support precise multi-region hitbox tracking, dynamic owner resolution, and weighted mob target preferences.
+#### Experimentals
+- Added a complete tactical UI framework with theme support (Valorant Crimson and COD Mobile Gold/Silver presets), featuring chamfered panels, responsive stat badges, and themed HUD overlays.
+- Redesigned ClientEventHandlers, KillCamScreen, and custom tab list rendering to leverage the shared TacticalHudRenderer and TacticalUiRenderer classes.

@@ -7,7 +7,9 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.Level;
 import net.minecraftforge.common.util.LazyOptional;
 import org.antlr.v4.runtime.misc.Pair;
 
@@ -78,6 +80,21 @@ public final class Team {
     public Set<UUID> getMembers() { return members; }
     public Set<UUID> getInvitedMembers() { return invitedMembers; }
     public boolean hasMember(UUID playerId) { return members.contains(playerId); }
+    public boolean hasMember(Entity entity) {
+        return entity instanceof Player player
+                && hasMember(player.getUUID());
+    }
+
+    /**
+     * Resolves a runtime entity ID in the specified level
+     * and checks whether that entity belongs to this team.
+     */
+    public boolean hasMember(Level level, int entityId) {
+        if (level == null) return false;
+
+        Entity entity = level.getEntity(entityId);
+        return entity != null && hasMember(entity);
+    }
     public void addMember(UUID playerId) {
         members.add(playerId);
         memberRoles.putIfAbsent(playerId, TeamRole.MEMBER);
@@ -246,4 +263,3 @@ public final class Team {
         public boolean canSeePlayerJoin() { return canSeePlayerJoin; }
     }
 }
-

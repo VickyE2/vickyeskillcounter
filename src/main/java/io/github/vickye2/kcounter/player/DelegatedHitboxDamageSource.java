@@ -1,5 +1,6 @@
 package io.github.vickye2.kcounter.player;
 
+import io.github.vickye2.kcounter.damage.DamageTicket;
 import net.minecraft.core.Holder;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
@@ -16,10 +17,32 @@ public class DelegatedHitboxDamageSource extends DamageSource {
 
     private final DamageSource original;
     public static final String HITBOX_KEY = "delegated_hitbox";
+    private final @Nullable DamageTicket ticket;
 
-    public DelegatedHitboxDamageSource(DamageSource original) {
+    public static DelegatedHitboxDamageSource createFrom(DamageSource original) {
+        if (original instanceof DelegatedHitboxDamageSource) {
+            throw new IllegalStateException("Cannot delegate an already delegated damage source.");
+        }
+
+        return new DelegatedHitboxDamageSource(original, null);
+    }
+
+    public static DelegatedHitboxDamageSource createFrom(DamageSource original, DamageTicket ticket) {
+        if (original instanceof DelegatedHitboxDamageSource) {
+            throw new IllegalStateException("Cannot delegate an already delegated damage source.");
+        }
+
+        return new DelegatedHitboxDamageSource(original, ticket);
+    }
+
+    private DelegatedHitboxDamageSource(DamageSource original, @Nullable DamageTicket ticket) {
         super(original.typeHolder());
         this.original = original;
+        this.ticket = ticket;
+    }
+
+    public @Nullable DamageTicket getTicket() {
+        return ticket;
     }
 
     public DamageSource getOriginal() {

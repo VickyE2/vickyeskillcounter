@@ -1,10 +1,9 @@
 package io.github.vickye2.kcounter;
 
 import com.mojang.logging.LogUtils;
+import io.github.vickye2.kcounter.client.KillCounterClient;
 import io.github.vickye2.kcounter.data.Entities;
 import io.github.vickye2.kcounter.network.PacketHandler;
-import io.github.vickye2.kcounter.player.HitboxDebugRenderer;
-import net.minecraft.client.renderer.entity.EntityRenderers;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.ModLoadingContext;
@@ -37,6 +36,6 @@ public class KillCounter {
     }
 
     public void clientSetup(FMLClientSetupEvent event) {
-        event.enqueueWork(() -> EntityRenderers.register(Entities.HITBOX.get(), HitboxDebugRenderer::new));
+        KillCounterClient.init(event);
     }
 }

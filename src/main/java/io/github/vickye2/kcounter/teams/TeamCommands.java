@@ -7,7 +7,9 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import io.github.vickye2.kcounter.capabilitator.KillCounterStorage;
 import io.github.vickye2.kcounter.client.ClientStatsCache;
+import io.github.vickye2.kcounter.handler.SyncUtils;
 import io.github.vickye2.kcounter.network.PacketHandler;
 import io.github.vickye2.kcounter.network.packets.SyncTeamPacket;
 import net.minecraft.commands.CommandSourceStack;
@@ -29,6 +31,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 
 import static io.github.vickye2.kcounter.KillCounter.MODID;
+import static io.github.vickye2.kcounter.handler.EventHandlers.getStorageFor;
 
 @Mod.EventBusSubscriber(modid = io.github.vickye2.kcounter.KillCounter.MODID)
 public class TeamCommands {
@@ -53,6 +56,21 @@ public class TeamCommands {
     @SubscribeEvent
     public static void register(RegisterCommandsEvent event) {
         CommandDispatcher<CommandSourceStack> d = event.getDispatcher();
+
+        d.register(Commands.literal("kc_reset")
+                        .then(Commands.argument("player", EntityArgument.player())
+                                .executes(ctx -> {
+                                    ServerPlayer player = EntityArgument.getPlayer(ctx, "player");
+                                    KillCounterStorage victimStorage = getStorageFor(player);
+                                    victimStorage.resetAll();
+
+                                    SyncUtils.onStatsChanged(player);
+                                    ctx.getSource().sendSuccess(() -> Component.literal("Successfully reset ")
+                                            .append(player.getName())
+                                            .append(" kill counter stats."), false);
+                                    return 1;
+                                }))
+        );
 
         d.register(Commands.literal("kc_team")
                         .then(Commands.literal("create")

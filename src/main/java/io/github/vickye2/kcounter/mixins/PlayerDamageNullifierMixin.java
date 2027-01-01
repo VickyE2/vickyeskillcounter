@@ -23,14 +23,6 @@ public abstract class PlayerDamageNullifierMixin {
         }
     }
 
-    // @Inject(method = "getBoundingBox", at = @At("HEAD"), cancellable = true)
-    private void noBB(CallbackInfoReturnable<AABB> cir) {
-        Entity e = (Entity)(Object)this;
-        if (e instanceof Player) {
-            cir.setReturnValue(AABB.ofSize(e.position(), 0.01, 0.01, 0.01));
-        }
-    }
-
     /**
      * 2. Disable being targeted by melee or mob attacks.
      */
@@ -58,17 +50,6 @@ public abstract class PlayerDamageNullifierMixin {
      */
     @Inject(method = "canBeCollidedWith", at = @At("HEAD"), cancellable = true)
     private void noCollide(CallbackInfoReturnable<Boolean> cir) {
-        Entity e = (Entity) (Object) this;
-        if (e instanceof Player) {
-            cir.setReturnValue(false);
-        }
-    }
-
-    /**
-     * 6. Disable raytrace selection (can't be picked).
-     */
-    // @Inject(method = "isPickable", at = @At("HEAD"), cancellable = true)
-    private void noPick(CallbackInfoReturnable<Boolean> cir) {
         Entity e = (Entity) (Object) this;
         if (e instanceof Player) {
             cir.setReturnValue(false);

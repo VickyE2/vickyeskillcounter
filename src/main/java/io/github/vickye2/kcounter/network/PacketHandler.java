@@ -6,11 +6,14 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.network.NetworkDirection;
 import net.minecraftforge.network.NetworkRegistry;
 import net.minecraftforge.network.simple.SimpleChannel;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import java.util.Optional;
 
 public class PacketHandler {
-    private static final String PROTOCOL_VERSION = "2.0";
+    private static final String PROTOCOL_VERSION = "3.0";
+    private static final Logger LOGGER = LogManager.getLogger();
     public static final SimpleChannel INSTANCE = NetworkRegistry.newSimpleChannel(
             ResourceLocation.fromNamespaceAndPath(KillCounter.MODID, "main"),
             () -> PROTOCOL_VERSION,
@@ -36,6 +39,11 @@ public class PacketHandler {
                 packetId++, ClearAllStatsPacket.class,
                 ClearAllStatsPacket::encode, ClearAllStatsPacket::decode, ClearAllStatsPacket::handle,
                 Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        log("Registering KillCamRespawnAllowedPacket at ID " + packetId);
+        INSTANCE.registerMessage(
+                packetId++, KillCamRespawnAllowedPacket.class,
+                KillCamRespawnAllowedPacket::encode, KillCamRespawnAllowedPacket::decode, KillCamRespawnAllowedPacket::handle,
+                Optional.of(NetworkDirection.PLAY_TO_CLIENT));
         log("Registering KillCamPacket at ID " + packetId);
         INSTANCE.registerMessage(
                 packetId++, KillCamPacket.class,
@@ -59,6 +67,6 @@ public class PacketHandler {
     }
 
     private static void log(String msg) {
-        System.out.println("[StarterKits::PacketHandler] " + msg);
+        LOGGER.debug("[StarterKits::PacketHandler] {}", msg);
     }
 }

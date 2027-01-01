@@ -1,30 +1,29 @@
 package io.github.vickye2.kcounter.network.packets;
 
-import io.github.vickye2.kcounter.client.KillCamClient;
+import io.github.vickye2.kcounter.client.ClientHelper;
+import io.github.vickye2.kcounter.damage.DamageTracker;
 import io.github.vickye2.kcounter.player.HitboxEntity;
-import io.github.vickye2.kcounter.player.HitboxRegistry;
-import net.minecraft.client.Minecraft;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.Level;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.network.NetworkEvent;
 import net.minecraftforge.registries.ForgeRegistries;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import java.util.*;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 public record KillCamPacket(
         UUID owner,
         int killerId,
         int duration,
-        HitboxRegistry.PlayerDamageProfile info,
-        List<HitboxRegistry.PlayerDamageProfile.HitInfo> enemyEncounters
+        DamageTracker.PlayerDamageProfile info
 ) {
+
+    private static final Logger LOGGER = LogManager.getLogger();
 
     public static void encode(KillCamPacket msg, FriendlyByteBuf buf) {
         try {
@@ -37,16 +36,17 @@ public record KillCamPacket(
             buf.writeUUID(msg.info.owner);
 
             // Write own hits
-            buf.writeInt(msg.info.hits.size());
-            for (var e : msg.info.hits.entrySet()) {
+            buf.writeInt(msg.info.dealt.size());
+            for (var e : msg.info.dealt.entrySet()) {
                 buf.writeUUID(e.getKey());
                 writeHitInfo(e.getValue(), buf);
             }
 
-            // Enemy encounters
-            buf.writeInt(msg.enemyEncounters.size());
-            for (var h : msg.enemyEncounters) {
-                writeHitInfo(h, buf);
+            // Write own hits
+            buf.writeInt(msg.info.received.size());
+            for (var e : msg.info.received.entrySet()) {
+                buf.writeUUID(e.getKey());
+                writeHitInfo(e.getValue(), buf);
             }
         } catch (Exception ex) {
             ex.printStackTrace();
@@ -67,45 +67,45 @@ public record KillCamPacket(
 
             ensureReadable(buf, 16);
             UUID profileOwner = buf.readUUID();
-            var profile = new HitboxRegistry.PlayerDamageProfile(profileOwner);
+            var profile = new DamageTracker.PlayerDamageProfile(profileOwner);
 
             ensureReadable(buf, 4);
-            int ownHits = buf.readInt();
-            for (int i = 0; i < ownHits; i++) {
+            int dealtSize = buf.readInt();
+            for (int i = 0; i < dealtSize; i++) {
                 var uuid = buf.readUUID();
                 var info = readHitInfo(buf);
-                profile.hits.put(uuid, info);
+                profile.dealt.put(uuid, info);
             }
 
             ensureReadable(buf, 4);
-            int encCount = buf.readInt();
-            List<HitboxRegistry.PlayerDamageProfile.HitInfo> enemyEncounters = new ArrayList<>();
-            for (int i = 0; i < encCount; i++) {
-                enemyEncounters.add(readHitInfo(buf));
+            int receivedSize = buf.readInt();
+            for (int i = 0; i < receivedSize; i++) {
+                var uuid = buf.readUUID();
+                var info = readHitInfo(buf);
+                profile.received.put(uuid, info);
             }
 
             debugIndices("DECODE END", buf);
-            return new KillCamPacket(owner, killerId, duration, profile, enemyEncounters);
+            return new KillCamPacket(owner, killerId, duration, profile);
         } catch (Exception ex) {
             // Helpful dump so you can see where it died
             ex.printStackTrace();
-            System.out.printf("DECODE ERROR - readerIndex=%d, writerIndex=%d, readable=%d%n",
+            LOGGER.debug("DECODE ERROR - readerIndex={}, writerIndex={}, readable={}%n",
                     buf.readerIndex(), buf.writerIndex(), buf.readableBytes());
             throw ex;
         }
     }
 
-    private static void writeHitInfo(HitboxRegistry.PlayerDamageProfile.HitInfo entry, FriendlyByteBuf buf) {
-        if (entry.attackerUuid != null) {
+    private static void writeHitInfo(DamageTracker.PlayerDamageProfile.DamageSummary entry, FriendlyByteBuf buf) {
+        if (entry.entityUuid != null) {
             buf.writeBoolean(true);
-            buf.writeUUID(entry.attackerUuid);
+            buf.writeUUID(entry.entityUuid);
         }
         else buf.writeBoolean(false);
 
-        buf.writeInt(entry.attackerMob);
-        buf.writeUtf(entry.attackerEntityType);
-        buf.writeUtf(entry.attackerName);
-        buf.writeBoolean(entry.attackerIsPlayer);
+        buf.writeUtf(entry.entityType);
+        buf.writeUtf(entry.entityName);
+        buf.writeBoolean(entry.entityIsPlayer);
         buf.writeFloat(entry.totalDamage);
         buf.writeBoolean(entry.wasKillingShot);
 
@@ -113,7 +113,11 @@ public record KillCamPacket(
         buf.writeInt(entry.regionsHit.size());
         for (var e : entry.regionsHit.entrySet()) {
             buf.writeInt(e.getKey().ordinal());
-            buf.writeInt(e.getValue().get());
+            buf.writeInt(e.getValue().size());
+            for (var f : e.getValue().entrySet()) {
+                buf.writeUtf(f.getKey());
+                buf.writeInt(f.getValue());
+            }
         }
 
         // Damage list
@@ -130,16 +134,15 @@ public record KillCamPacket(
         }
     }
 
-    private static HitboxRegistry.PlayerDamageProfile.HitInfo readHitInfo(FriendlyByteBuf buf) {
+    private static DamageTracker.PlayerDamageProfile.DamageSummary readHitInfo(FriendlyByteBuf buf) {
         ensureReadable(buf, 16 + 4 + 1); // uuid + float + boolean
-        var entry = new HitboxRegistry.PlayerDamageProfile.HitInfo();
+        var entry = new DamageTracker.PlayerDamageProfile.DamageSummary();
 
         if (buf.readBoolean())
-            entry.attackerUuid = buf.readUUID();
-        entry.attackerMob = buf.readInt();
-        entry.attackerEntityType = buf.readUtf();
-        entry.attackerName = buf.readUtf();
-        entry.attackerIsPlayer = buf.readBoolean();
+            entry.entityUuid = buf.readUUID();
+        entry.entityType = buf.readUtf();
+        entry.entityName = buf.readUtf();
+        entry.entityIsPlayer = buf.readBoolean();
         entry.totalDamage = buf.readFloat();
         entry.wasKillingShot = buf.readBoolean();
 
@@ -148,13 +151,18 @@ public record KillCamPacket(
         for (int i = 0; i < regionsCount; i++) {
             ensureReadable(buf, 4 + 4); // ordinal + int
             int ordinal = buf.readInt();
-            int val = buf.readInt();
+            int size = buf.readInt();
 
-            HitboxEntity.Region region = HitboxEntity.Region.NONE;
+            HitboxEntity.Region region = HitboxEntity.Region.IMAGINARY;
             HitboxEntity.Region[] vals = HitboxEntity.Region.values();
             if (ordinal >= 0 && ordinal < vals.length) region = vals[ordinal];
 
-            entry.regionsHit.put(region, new AtomicInteger(val));
+            Map<String, Integer> val = new HashMap<>();
+            for (int j = 0; j < size; j++) {
+                val.put(buf.readUtf(), buf.readInt());
+            }
+
+            entry.regionsHit.put(region, val);
         }
 
         ensureReadable(buf, 4);
@@ -162,7 +170,7 @@ public record KillCamPacket(
         for (int i = 0; i < dmgCount; i++) {
             // we first read flag, so ensure 1 byte
             ensureReadable(buf, 1);
-            var data = new HitboxRegistry.PlayerDamageProfile.DamageLister();
+            var data = new DamageTracker.PlayerDamageProfile.DamageLister();
 
             if (buf.readBoolean()) {
                 ensureReadable(buf, 1); // item is variable; readItem will check length internally
@@ -191,22 +199,21 @@ public record KillCamPacket(
     }
 
     private static void debugIndices(String tag, FriendlyByteBuf buf) {
-        System.out.printf("%s - readerIndex=%d writerIndex=%d readable=%d%n",
+        LOGGER.debug("{} - readerIndex={} writerIndex={} readable={}",
                 tag, buf.readerIndex(), buf.writerIndex(), buf.readableBytes());
     }
 
     public static void handle(KillCamPacket msg, Supplier<NetworkEvent.Context> ctx) {
         ctx.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> {
-            System.out.println("HANDLING [KillCamPacket]");
-            Minecraft mc = Minecraft.getInstance();
-            Level level = mc.level;
-            if (level == null) return;
+            if (!ClientHelper.checkIfLocal(msg.owner())) {
+                LOGGER.debug(
+                        "Ignoring kill cam packet. Packet owner: {}",
+                        msg.owner()
+                );
+                return;
+            }
 
-            Entity killer = msg.killerId == -555 ?
-                    level.getPlayerByUUID(msg.owner) :
-                    level.getEntity(msg.killerId);
-
-            KillCamClient.startKillCam(killer, msg.duration, msg.info, msg.enemyEncounters);
+            ClientHelper.handleKillCamPacket(msg);
         }));
         ctx.get().setPacketHandled(true);
     }

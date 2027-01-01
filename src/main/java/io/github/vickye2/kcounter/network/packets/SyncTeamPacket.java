@@ -11,8 +11,12 @@ import java.util.function.Supplier;
 
 public record SyncTeamPacket(List<Team> teams) {
     public static void encode(SyncTeamPacket pkt, FriendlyByteBuf buf) {
-        buf.writeInt(pkt.teams.size());
-        for (var t : pkt.teams) {
+        buf.writeInt(Math.min(pkt.teams.size(), 256));
+        for (var i = 0; i < 256; i++) {
+            if (i > pkt.teams().size() - 1) break;
+
+            var t = pkt.teams.get(i);
+
             buf.writeUUID(t.getId());
             buf.writeUtf(t.getName());
             buf.writeInt(t.getColorARGB());

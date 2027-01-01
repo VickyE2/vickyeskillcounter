@@ -1,49 +1,43 @@
 package io.github.vickye2.kcounter.player;
 
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.core.BlockPos;
+import io.github.vickye2.kcounter.client.ClientHelper;
+import io.github.vickye2.kcounter.damage.DamageClassifier;
+import io.github.vickye2.kcounter.damage.DamageRouter;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.damagesource.DamageSource;
-import net.minecraft.world.damagesource.DamageSources;
-import net.minecraft.world.damagesource.DamageType;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.entity.projectile.Arrow;
-import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.context.UseOnContext;
-import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.PushReaction;
 import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.network.NetworkHooks;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-import static io.github.vickye2.kcounter.KillCounterConfig.hitboxDamageMultipliers;
-
 public class HitboxEntity extends LivingEntity {
 
-    public Entity getOwner() {
+    public Player getOwner() {
         return owner;
     }
     private static final float BASE_WIDTH_HEAD = 0.45f;
@@ -66,8 +60,15 @@ public class HitboxEntity extends LivingEntity {
     private static final double ARM_Y_ABOVE_FEET = 0.7;
     private static final double LEG_Y_ABOVE_FEET = 0.0;
 
+    private int ownerMissingTicks = 0;
+
     public enum Region {
-        HEAD, TORSO, ARM_LEFT, ARM_RIGHT, LEG_LEFT, LEG_RIGHT, NONE
+        HEAD, TORSO, ARM_LEFT, ARM_RIGHT, LEG_LEFT, LEG_RIGHT, IMAGINARY;
+        public static final List<Region> PhysicalBody = List.of(HEAD, TORSO, ARM_LEFT, ARM_RIGHT, LEG_LEFT, LEG_RIGHT);
+        public static final List<Region> UpperBody = List.of(HEAD, TORSO, ARM_LEFT, ARM_RIGHT);
+        public static final List<Region> LowerBody = List.of(LEG_LEFT, LEG_RIGHT);
+        public static final List<Region> NoHeadPhysical = List.of(TORSO, ARM_LEFT, ARM_RIGHT, LEG_LEFT, LEG_RIGHT);
+        public static final List<Region> ImaginaryBody = List.of(IMAGINARY);
     }
 
     private boolean anchored = true;
@@ -83,13 +84,15 @@ public class HitboxEntity extends LivingEntity {
     private static final EntityDataAccessor<Float> HEIGHT = SynchedEntityData.defineId(HitboxEntity.class, EntityDataSerializers.FLOAT);
     private static final EntityDataAccessor<Float> DEPTH = SynchedEntityData.defineId(HitboxEntity.class, EntityDataSerializers.FLOAT);
     private static final EntityDataAccessor<Integer> REGION = SynchedEntityData.defineId(HitboxEntity.class, EntityDataSerializers.INT);
+    private static final EntityDataAccessor<CompoundTag> EFFECTS = SynchedEntityData.defineId(HitboxEntity.class, EntityDataSerializers.COMPOUND_TAG);
+    private static final Logger LOGGER = LogManager.getLogger();
 
     public HitboxEntity(EntityType<? extends LivingEntity> type, Level level) {
         super(type, level);
         this.noPhysics = true;
         this.noCulling = true;
         this.setNoGravity(true);
-        System.out.println("[HitboxEntity] CONSTRUCTED on " + (level.isClientSide ? "CLIENT" : "SERVER"));
+        LOGGER.debug("[HitboxEntity] CONSTRUCTED on {}", level.isClientSide ? "CLIENT" : "SERVER");
     }
 
     @Override
@@ -100,7 +103,10 @@ public class HitboxEntity extends LivingEntity {
         entityData.define(DEPTH, 0.5f);
         entityData.define(REGION, 0);
         entityData.define(OWNER_UUID, Optional.empty());
+        entityData.define(EFFECTS, compoundTagEffects());
     }
+
+    private final HitboxEffectState effects = new HitboxEffectState();
 
 
     @Override
@@ -111,41 +117,6 @@ public class HitboxEntity extends LivingEntity {
     @Override
     public boolean isInvulnerableTo(@NotNull DamageSource source) {
         return true;
-    }
-    @Override
-    public void tick() {
-        super.tick();
-
-        if (this.level().isClientSide) {
-            if (this.owner == null) {
-                Optional<UUID> opt = this.entityData.get(OWNER_UUID);
-                if (opt.isPresent()) {
-                    UUID id = opt.get();
-                    Player p = this.level().getPlayerByUUID(id);
-                    if (p != null) {
-                        this.owner = p;
-                    }
-                }
-            }
-        }
-        else {
-            if (owner == null || !owner.isAlive()) {
-                discard();
-                return;
-            }
-        }
-
-        // Keep local fields up-to-date using synced data (safe on both sides)
-        if (this.boxWidth == -1f) this.boxWidth = this.entityData.get(WIDTH);
-        if (this.boxHeight == -1f) this.boxHeight = this.entityData.get(HEIGHT);
-        if (this.region == null) this.region = Region.values()[this.entityData.get(REGION)];
-
-
-        if (owner == null || region == null || boxWidth == -1f || boxHeight == -1f)
-            return; // safely bail out until client resolves owner
-
-
-        updateAnchoredPositionAndSize();
     }
 
     public void init(@NotNull Player owner, Region region, float width, float height) {
@@ -164,6 +135,80 @@ public class HitboxEntity extends LivingEntity {
         this.refreshDimensions();
 
         this.setPos(owner.getX(), owner.getY(), owner.getZ());
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+
+        Player resolvedOwner = resolveOwner();
+
+        if (resolvedOwner == null) {
+            owner = null;
+
+            // Allow a short interval for player replacement or loading.
+            if (!this.level().isClientSide && ++ownerMissingTicks > 20) {
+                LOGGER.debug("[HitboxEntity] DISCARDED HITBOX ENTITY BELONGING TO {}", owner.getUUID());
+                discard();
+            }
+
+            return;
+        }
+
+        // Always refresh the reference, even when it was previously non-null.
+        owner = resolvedOwner;
+        ownerMissingTicks = 0;
+
+        if (!owner.isAlive() || owner.isRemoved()) {
+            if (!this.level().isClientSide) {
+                discard();
+            }
+            return;
+        }
+
+        if (this.boxWidth == -1f)
+            this.boxWidth = this.entityData.get(WIDTH);
+
+        if (this.boxHeight == -1f)
+            this.boxHeight = this.entityData.get(HEIGHT);
+
+        if (this.region == null)
+            this.region = Region.values()[this.entityData.get(REGION)];
+
+        if (region == null || boxWidth == -1f || boxHeight == -1f)
+            return;
+
+        updateAnchoredPositionAndSize();
+        effects.tick();
+        this.entityData.set(EFFECTS, compoundTagEffects());
+    }
+
+    @Nullable
+    private Player resolveOwner() {
+        Optional<UUID> ownerId = this.entityData.get(OWNER_UUID);
+
+        if (ownerId.isEmpty()) {
+            return null;
+        }
+
+        UUID uuid = ownerId.get();
+
+        // Server: retrieve the currently registered player instance.
+        if (this.level() instanceof ServerLevel serverLevel) {
+            ServerPlayer current = serverLevel.getServer()
+                    .getPlayerList()
+                    .getPlayer(uuid);
+
+            // A player in another dimension cannot own this level's hitbox.
+            if (current == null || current.serverLevel() != serverLevel) {
+                return null;
+            }
+
+            return current;
+        }
+
+        // Client: resolve the player in the current client level.
+        return this.level().getPlayerByUUID(uuid);
     }
 
     private void updateAnchoredPositionAndSize() {
@@ -457,7 +502,7 @@ public class HitboxEntity extends LivingEntity {
             boolean ownerOnGround = owner.onGround();
             double ownerVy = owner.getDeltaMovement().y;
             boolean ownerNearlyStillVert = Math.abs(ownerVy) < 0.03;
-            boolean shouldAnchor = ownerOnGround || ownerNearlyStillVert;
+            boolean shouldAnchor = true; // Disabled: ownerOnGround || ownerNearlyStillVert
 
             double hipOffset = 0.12 * (owner.getBbHeight() / 1.8);
             double sign = (this.region == Region.LEG_LEFT) ? 1.0 : -1.0;
@@ -473,13 +518,7 @@ public class HitboxEntity extends LivingEntity {
                     this.setDeltaMovement(Vec3.ZERO);
                 }
 
-                // Snap the hitbox to the computed leg anchor position
-                if (this.level().isClientSide) {
-                    this.setPos(legTargetX, legTargetY, legTargetZ);
-                } else {
-                    // server teleport keeps clients in sync quickly
-                    this.teleportTo(legTargetX, legTargetY, legTargetZ);
-                }
+                this.setPos(legTargetX, legTargetY, legTargetZ);
 
             }
             else {
@@ -519,7 +558,7 @@ public class HitboxEntity extends LivingEntity {
             if (this.level().isClientSide) {
                 this.setPos(newX, newY, newZ);
             } else {
-                this.teleportTo(newX, newY, newZ);
+                this.setPos(newX, newY, newZ);
             }
         }
 
@@ -537,7 +576,7 @@ public class HitboxEntity extends LivingEntity {
             // force refresh of bounding box
             this.refreshDimensions();
             // on server, teleport again so clients see new bbox quickly
-            if (!this.level().isClientSide) teleportTo(newX, newY, newZ);
+            // if (!this.level().isClientSide) setPos(newX, newY, newZ);
         }
         setBoundingBox(computeCustomBoundingBox());
     }
@@ -696,8 +735,7 @@ public class HitboxEntity extends LivingEntity {
         if (this.owner == null) return false;
 
         if (level().isClientSide) {
-            LocalPlayer client = Minecraft.getInstance().player;
-            return client == null || !client.getUUID().equals(this.owner.getUUID());
+            return !ClientHelper.checkIfLocal(owner.getUUID());
         }
 
         return true;
@@ -743,8 +781,7 @@ public class HitboxEntity extends LivingEntity {
         if (this.owner == null) return false;
 
         if (level().isClientSide) {
-            LocalPlayer client = Minecraft.getInstance().player;
-            return client == null || !client.getUUID().equals(this.owner.getUUID());
+            return !ClientHelper.checkIfLocal(owner.getUUID());
         }
 
         return false;
@@ -752,7 +789,7 @@ public class HitboxEntity extends LivingEntity {
 
     @Override
     public boolean causeFallDamage(float p_146828_, float p_146829_, @NotNull DamageSource p_146830_) {
-        return owner.causeFallDamage(p_146828_, p_146829_, new DelegatedHitboxDamageSource(p_146830_));
+        return owner.causeFallDamage(p_146828_, p_146829_, DelegatedHitboxDamageSource.createFrom(p_146830_));
     }
 
     @Override
@@ -796,35 +833,73 @@ public class HitboxEntity extends LivingEntity {
     }
 
     @Override
-    public boolean hurt(@NotNull DamageSource source, float amount) {
-        if (owner == null || !owner.isAlive() || owner.isDeadOrDying())
-            return false;
-        if (source.getEntity() == owner || source.getDirectEntity() == owner) return false;
-
-        if (source.is(DamageTypes.CRAMMING)) return false;
-        if (source.is(DamageTypes.IN_WALL) && !owner.isInWall()) return false;
-
-        // Prevent multiple hitboxes from stacking damage on the same tick for the same source
-        if (!HitboxRegistry.markDamageOnce(owner, source)) {
+    public boolean hurt(
+            @NotNull DamageSource source,
+            float amount
+    ) {
+        if (owner == null ||
+                !owner.isAlive() ||
+                owner.isDeadOrDying()) {
             return false;
         }
 
-        System.out.printf("IVE BEEN HITTTTTTTTTTTTTTTTTTTT!! %s%n", this.region);
-
-        float multiplier;
-        try {
-            multiplier = hitboxDamageMultipliers.get(getRegion().ordinal());
-        } catch (Exception ignored) {
-            multiplier = 1.0f;
+        if ((source.getEntity() == owner ||
+                source.getDirectEntity() == owner) && !source.is(DamageTypeTags.IS_PROJECTILE)) {
+            return false;
         }
 
-        float totalAmount = amount;
+        if (source.is(DamageTypes.CRAMMING)) {
+            return false;
+        }
 
-        owner.hurt(new DelegatedHitboxDamageSource(source), totalAmount);
+        if (source.is(DamageTypes.IN_WALL) &&
+                !owner.isInWall()) {
+            return false;
+        }
 
-        HitboxRegistry.onHit(owner, this.region, source, totalAmount, owner.isDeadOrDying());
+        LOGGER.debug("[HitBox-{}] Took damage {} at {} when present at {} and owner at {}", this.region, source.type(), source.getSourcePosition(), this.position(), owner.position());
 
-        return true;
+        DamageClassifier.DamagePlan plan =
+                DamageRouter.CLASSIFIER.classify(
+                        owner,
+                        source,
+                        new HitboxEntity.Region[]{region}
+                );
+        LOGGER.debug("Received plan {}", plan);
+
+        // Environmental and vanilla-owned damage must not
+        // be forwarded from an individual hitbox.
+        if (plan.route() != DamageClassifier.DamageRoute.HITBOX_ROUTED) {
+            LOGGER.debug("Plan route is not hitbox");
+            return false;
+        }
+
+        return DamageRouter.route(
+                owner,
+                source,
+                amount,
+                plan
+        );
+    }
+
+    public void ignite(int duration) {
+        effects.ignite(duration);
+    }
+
+    public boolean isBurning() {
+        return this.entityData.get(EFFECTS).getBoolean("isBurning");
+    }
+
+    private CompoundTag compoundTagEffects() {
+        var tag = new CompoundTag();
+        tag.putBoolean("isBurning", effects != null && effects.isBurning());
+        tag.putBoolean("isFrozen", effects != null && effects.isFrozen());
+        return tag;
+    }
+
+    @Override
+    public boolean isOnFire() {
+        return super.isOnFire() || isBurning();
     }
 
     public Region getRegion() {
